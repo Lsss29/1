@@ -1,0 +1,3782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>跃迁奇遇：打工人的星际互动空间</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(135deg, #1a1a2e, #16213e, #0f3460);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+        #gameCanvas {
+            background: #000;
+            border: 3px solid #4a6fa5;
+            border-radius: 10px;
+            box-shadow: 0 0 30px rgba(74, 111, 165, 0.5);
+        }
+        #mobileControls {
+            position: fixed;
+            bottom: 30px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 25px;
+            pointer-events: none;
+            z-index: 1000;
+        }
+        .controlButton {
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            background: rgba(74, 111, 165, 0.6);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-size: 28px;
+            pointer-events: auto;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+            transition: all 0.2s ease;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .controlButton:hover, .controlButton.touching {
+            background: rgba(74, 111, 165, 0.8);
+            transform: scale(1.05);
+        }
+        .controlButton:active {
+            transform: scale(0.95);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="640" height="480"></canvas>
+    <div id="mobileControls">
+        <div class="controlButton" id="btnLeft">←</div>
+        <div class="controlButton" id="btnUp">↑</div>
+        <div class="controlButton" id="btnDown">↓</div>
+        <div class="controlButton" id="btnRight">→</div>
+    </div>
+
+    <script>
+        (function() {
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            const W = canvas.width;
+            const H = canvas.height;
+
+            const GameState = {
+                BOOT: 'boot',
+                START: 'start',
+                STORY: 'story',
+                SELECT_PLANET: 'selectPlanet',
+                PLAYING: 'playing',
+                PLAYING_SNAKE: 'playingSnake',
+                PLAYING_CLICK: 'playingClick',
+                SUCCESS: 'success',
+                FAIL: 'fail',
+                PAINTING: 'painting'
+            };
+
+            const CONSTANTS = {
+                INITIAL_LIVES: 2,
+                STAGE1_DISTANCE: 2000,
+                STAGE2_DISTANCE: 5000,
+                TOTAL_DISTANCE: 8000,
+                SNAKE_EVENT_DURATION: 25000,
+                SNAKE_MOVE_SPEED: 3,
+                SNAKE_GROWTH_RATE: 5000,
+                INVINCIBILITY_DURATION: 2000,
+                INVINCIBILITY_COOLDOWN: 1500,
+                INVINCIBILITY_SPEED_BOOST: 1.5,
+                CLICK_EVENT_TOTAL: 30,
+                CLICK_EVENT_INTERVAL: 1000,
+                CLICK_EVENT_DURATION: 700,
+                CLICK_EVENT_TARGET: 18
+            };
+
+            let gameState = GameState.START;
+            let stateTimer = 0;
+            let deltaTime = 0;
+            let lastTime = 0;
+            let flashTimer = 0;
+            let flashState = 0;
+            let gameAttempts = 0;
+            let eventCAfterStory2 = false;
+            let keys = {};
+            let stars = [];
+            let obstacles = [];
+            let particles = [];
+            let selectionIndex = 0;
+            let selectTimer = 0;
+            let failReason = '';
+            let shakeTimer = 0;
+            let shakeIntensity = 0;
+            let workerPos = { x: 100, y: 300 };
+            let doorPos = { x: 560, y: 200 };
+            let doorHighlight = false;
+            let keyPos = { x: 0, y: 0, collected: false };
+            let bossPos = { x: 0, y: 0 };
+            let storyTimer = 0;
+            let storyTimeLimit = 5000; // 5秒时间限制
+            let audioCtx = null;
+            let bgmPlaying = false;
+            let engineOsc = null;
+            let engineGain = null;
+
+            let player = {
+                x: W / 2 - 16,
+                y: H - 80,
+                lives: CONSTANTS.INITIAL_LIVES,
+                invincible: false,
+                invincibleTimer: 0,
+                invincibilityCooldown: 0,
+                planet: 0,
+                totalDistance: 0,
+                dustCollected: [0, 0, 0],
+                hasKey: false
+            };
+
+            let snake = {
+                segments: [],
+                direction: 'right',
+                moveTimer: 0,
+                moveInterval: 150
+            };
+
+            let snake2 = {
+                segments: [],
+                direction: 'left',
+                moveTimer: 0,
+                moveInterval: 150
+            };
+
+            let snake3 = {
+                segments: [],
+                direction: 'up',
+                moveTimer: 0,
+                moveInterval: 200
+            };
+
+            let clickEvent = {
+                meteors: [],
+                spawnedCount: 0,
+                lastSpawnTime: 0,
+                missedClicks: 0,
+                successfulClicks: 0,
+                activeMeteor: null,
+                meteorTimer: 0
+            };
+
+            let painting = {
+                selectedColor: '#87CEEB',
+                paintedElements: {
+                    sky: null,
+                    cloud1: null,
+                    cloud2: null,
+                    cloud3: null,
+                    ground: null,
+                    bird1: null,
+                    bird2: null,
+                    bird3: null
+                }
+            };
+
+            let paintingColors = [
+                { name: '天空蓝', color: '#87CEEB' },
+                { name: '白色', color: '#FFFFFF' },
+                { name: '浅灰', color: '#D3D3D3' },
+                { name: '深蓝', color: '#4169E1' },
+                { name: '草绿', color: '#228B22' },
+                { name: '土黄', color: '#8B7355' },
+                { name: '棕色', color: '#8B4513' },
+                { name: '金色', color: '#FFD700' },
+                { name: '橙色', color: '#FF8C00' },
+                { name: '粉色', color: '#FFB6C1' },
+                { name: '紫色', color: '#9370DB' },
+                { name: '红色', color: '#DC143C' }
+            ];
+
+            function handleKeyDown(e) {
+                keys[e.key] = true;
+                if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+                    e.preventDefault();
+                }
+                if (e.key === ' ' || e.key === 'Enter') {
+                    initAudio();
+                }
+            }
+
+            function handleKeyUp(e) {
+                keys[e.key] = false;
+            }
+
+            function setupMobileControls() {
+                const btnLeft = document.getElementById('btnLeft');
+                const btnRight = document.getElementById('btnRight');
+                const btnUp = document.getElementById('btnUp');
+                const btnDown = document.getElementById('btnDown');
+
+                [btnLeft, btnRight, btnUp, btnDown].forEach(btn => {
+                    btn.addEventListener('touchstart', (e) => {
+                        e.preventDefault();
+                        keys[btn.id === 'btnLeft' ? 'ArrowLeft' : 
+                             btn.id === 'btnRight' ? 'ArrowRight' : 
+                             btn.id === 'btnUp' ? 'ArrowUp' : 'ArrowDown'] = true;
+                        btn.classList.add('touching');
+                    });
+                    btn.addEventListener('touchend', (e) => {
+                        e.preventDefault();
+                        keys[btn.id === 'btnLeft' ? 'ArrowLeft' : 
+                             btn.id === 'btnRight' ? 'ArrowRight' : 
+                             btn.id === 'btnUp' ? 'ArrowUp' : 'ArrowDown'] = false;
+                        btn.classList.remove('touching');
+                    });
+                    btn.addEventListener('touchmove', (e) => {
+                        e.preventDefault();
+                    });
+                });
+            }
+
+            function initStars() {
+                stars = [];
+                for (let i = 0; i < 100; i++) {
+                    stars.push({
+                        x: Math.random() * W,
+                        y: Math.random() * H,
+                        speed: 0.5 + Math.random() * 2,
+                        size: Math.random() < 0.7 ? 1 : 2,
+                        layer: Math.floor(Math.random() * 3)
+                    });
+                }
+            }
+
+            function initAudio() {
+                try {
+                    if (audioCtx) return;
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                } catch (e) {
+                    console.log('Audio context not supported');
+                }
+            }
+
+            function playTone(freq, duration, type = 'square', volume = 0.1) {
+                if (!audioCtx) return;
+                try {
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration / 1000);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start();
+                    osc.stop(audioCtx.currentTime + duration / 1000);
+                } catch (e) {
+                    console.log('Error playing tone:', e);
+                }
+            }
+
+            function playNoise(duration, volume = 0.1) {
+                if (!audioCtx) return;
+                try {
+                    const bufferSize = audioCtx.sampleRate * duration / 1000;
+                    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i++) {
+                        data[i] = Math.random() * 2 - 1;
+                    }
+                    const source = audioCtx.createBufferSource();
+                    const gain = audioCtx.createGain();
+                    source.buffer = buffer;
+                    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration / 1000);
+                    source.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    source.start();
+                } catch (e) {
+                    console.log('Error playing noise:', e);
+                }
+            }
+
+            function playSound(name) {
+                if (!audioCtx) return;
+                try {
+                    switch(name) {
+                        case 'click':
+                            playTone(1000, 50, 'square', 0.08);
+                            break;
+                        case 'select':
+                            playTone(523, 80, 'square', 0.1);
+                            setTimeout(() => playTone(659, 80, 'square', 0.1), 80);
+                            setTimeout(() => playTone(784, 80, 'square', 0.1), 160);
+                            break;
+                        case 'hit':
+                            playNoise(100, 0.15);
+                            playTone(300, 150, 'sawtooth', 0.1);
+                            break;
+                        case 'whoosh':
+                            playTone(200, 300, 'sawtooth', 0.08);
+                            break;
+                        case 'alarm':
+                            playTone(800, 200, 'sawtooth', 0.1);
+                            setTimeout(() => playTone(600, 200, 'sawtooth', 0.1), 250);
+                            break;
+                        case 'door':
+                            playTone(200, 100, 'sawtooth', 0.15);
+                            setTimeout(() => playTone(400, 100, 'sawtooth', 0.15), 50);
+                            setTimeout(() => playTone(800, 150, 'sawtooth', 0.2), 100);
+                            break;
+                        case 'explosion':
+                            playNoise(300, 0.3);
+                            playTone(100, 300, 'sawtooth', 0.2);
+                            break;
+                        case 'gravity':
+                            let startFreq = 150;
+                            let osc = audioCtx.createOscillator();
+                            let gain = audioCtx.createGain();
+                            osc.type = 'sine';
+                            osc.frequency.setValueAtTime(startFreq, audioCtx.currentTime);
+                            osc.frequency.linearRampToValueAtTime(400, audioCtx.currentTime + 2);
+                            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 2);
+                            osc.connect(gain);
+                            gain.connect(audioCtx.destination);
+                            osc.start();
+                            osc.stop(audioCtx.currentTime + 2);
+                            break;
+                        case 'collect':
+                            playTone(800, 100, 'sine', 0.1);
+                            setTimeout(() => playTone(1200, 100, 'sine', 0.1), 100);
+                            break;
+                    }
+                } catch (e) {
+                    console.log('Error playing sound:', e);
+                }
+            }
+
+            function startEngine() {
+                if (!audioCtx || engineOsc) return;
+                try {
+                    engineOsc = audioCtx.createOscillator();
+                    engineGain = audioCtx.createGain();
+                    engineOsc.type = 'triangle';
+                    engineOsc.frequency.setValueAtTime(80, audioCtx.currentTime);
+                    engineGain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+                    engineOsc.connect(engineGain);
+                    engineGain.connect(audioCtx.destination);
+                    engineOsc.start();
+                } catch (e) {
+                    console.log('Error starting engine:', e);
+                }
+            }
+
+            function stopEngine() {
+                if (!engineOsc) return;
+                try {
+                    engineOsc.stop();
+                    engineOsc = null;
+                    engineGain = null;
+                } catch (e) {
+                    console.log('Error stopping engine:', e);
+                }
+            }
+
+            let guitarInterval = null;
+            function playGuitarMusic() {
+                if (!audioCtx) return;
+                try {
+                    stopGuitarMusic();
+
+                    const chordPatterns = [
+                        [523, 659, 784],
+                        [587, 740, 880],
+                        [659, 784, 988],
+                        [523, 659, 784],
+                        [587, 740, 880],
+                        [659, 784, 988],
+                    ];
+
+                    const melody = [
+                        784, 880, 988, 1047, 988, 880, 784, 659,
+                        784, 880, 988, 1047, 1175, 1047, 988, 784,
+                        659, 784, 880, 784, 659, 523, 659, 523
+                    ];
+
+                    let chordIndex = 0;
+                    let melodyIndex = 0;
+                    let beat = 0;
+
+                    guitarInterval = setInterval(() => {
+                        if (!audioCtx) {
+                            stopGuitarMusic();
+                            return;
+                        }
+
+                        if (beat % 4 === 0) {
+                            const chord = chordPatterns[chordIndex % chordPatterns.length];
+                            chord.forEach((freq, i) => {
+                                setTimeout(() => {
+                                    if (!audioCtx) return;
+                                    const osc = audioCtx.createOscillator();
+                                    const gain = audioCtx.createGain();
+                                    osc.type = 'triangle';
+                                    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                                    gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+                                    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.8);
+                                    osc.connect(gain);
+                                    gain.connect(audioCtx.destination);
+                                    osc.start();
+                                    osc.stop(audioCtx.currentTime + 0.8);
+                                }, i * 30);
+                            });
+                            chordIndex++;
+                        }
+
+                        if (beat % 2 === 0) {
+                            const freq = melody[melodyIndex % melody.length];
+                            const osc = audioCtx.createOscillator();
+                            const gain = audioCtx.createGain();
+                            osc.type = 'sine';
+                            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
+                            osc.connect(gain);
+                            gain.connect(audioCtx.destination);
+                            osc.start();
+                            osc.stop(audioCtx.currentTime + 0.4);
+                            melodyIndex++;
+                        }
+
+                        beat++;
+                    }, 250);
+
+                } catch (e) {
+                    console.log('Error playing guitar music:', e);
+                }
+            }
+
+            function stopGuitarMusic() {
+                if (guitarInterval) {
+                    clearInterval(guitarInterval);
+                    guitarInterval = null;
+                }
+            }
+
+            let pianoInterval = null;
+            function playPianoMusic() {
+                if (!audioCtx) return;
+                try {
+                    stopPianoMusic();
+
+                    // 钢琴音乐使用正弦波和柔和的音符
+                    const notes = [
+                        523, 587, 659, 698, 784, 880, 988, 1047,
+                        988, 880, 784, 698, 659, 587, 523, 494,
+                        523, 587, 659, 698, 784, 880, 988, 1047,
+                        1047, 988, 880, 784, 698, 659, 587, 523
+                    ];
+
+                    let noteIndex = 0;
+
+                    pianoInterval = setInterval(() => {
+                        if (!audioCtx) {
+                            stopPianoMusic();
+                            return;
+                        }
+
+                        const freq = notes[noteIndex % notes.length];
+                        const osc = audioCtx.createOscillator();
+                        const gain = audioCtx.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                        gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+                        osc.connect(gain);
+                        gain.connect(audioCtx.destination);
+                        osc.start();
+                        osc.stop(audioCtx.currentTime + 0.6);
+
+                        noteIndex++;
+                    }, 300);
+
+                } catch (e) {
+                    console.log('Error playing piano music:', e);
+                }
+            }
+
+            function stopPianoMusic() {
+                if (pianoInterval) {
+                    clearInterval(pianoInterval);
+                    pianoInterval = null;
+                }
+            }
+
+            let erhuInterval = null;
+            function playErhuMusic() {
+                if (!audioCtx) return;
+                try {
+                    stopErhuMusic();
+
+                    // 二胡音乐使用滑音和东方风格的旋律
+                    const melody = [
+                        392, 440, 494, 523, 587, 523, 494, 440,
+                        392, 440, 494, 523, 659, 523, 494, 440,
+                        494, 523, 587, 659, 698, 659, 587, 523,
+                        494, 440, 392, 440, 494, 523, 494, 392
+                    ];
+
+                    let noteIndex = 0;
+
+                    erhuInterval = setInterval(() => {
+                        if (!audioCtx) {
+                            stopErhuMusic();
+                            return;
+                        }
+
+                        const freq = melody[noteIndex % melody.length];
+                        const osc = audioCtx.createOscillator();
+                        const gain = audioCtx.createGain();
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                        osc.frequency.linearRampToValueAtTime(freq * 1.02, audioCtx.currentTime + 0.1);
+                        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+                        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+                        osc.connect(gain);
+                        gain.connect(audioCtx.destination);
+                        osc.start();
+                        osc.stop(audioCtx.currentTime + 0.5);
+
+                        noteIndex++;
+                    }, 350);
+
+                } catch (e) {
+                    console.log('Error playing erhu music:', e);
+                }
+            }
+
+            function stopErhuMusic() {
+                if (erhuInterval) {
+                    clearInterval(erhuInterval);
+                    erhuInterval = null;
+                }
+            }
+
+            function stopAllMusic() {
+                stopGuitarMusic();
+                stopPianoMusic();
+                stopErhuMusic();
+            }
+
+            function resetGame() {
+                player.x = W / 2 - 16;
+                player.y = H - 80;
+                player.lives = CONSTANTS.INITIAL_LIVES;
+                player.invincible = false;
+                player.invincibleTimer = 0;
+                player.planet = 0;
+                player.totalDistance = 0;
+                player.dustCollected = [0, 0, 0];
+                obstacles = [];
+                particles = [];
+                selectionIndex = 0;
+                selectTimer = 0;
+                flashTimer = 0;
+                flashState = 0;
+                failReason = '';
+                doorHighlight = false;
+                keyPos = {
+                    x: 100 + Math.random() * 300,
+                    y: 100 + Math.random() * 200,
+                    collected: false
+                };
+                player.hasKey = false;
+                shakeTimer = 0;
+                shakeIntensity = 0;
+                workerPos = { x: 100, y: 300 };
+                storyTimer = 0;
+                gameAttempts = 0;
+                eventCAfterStory2 = false;
+                // 重置蛇的状态
+                snake.segments = [];
+                snake2.segments = [];
+                snake3.segments = [];
+                stopEngine();
+                stopAllMusic();
+            }
+
+            function updateStory() {
+                if (stateTimer < 500) {
+                    // 初始化老板的随机位置（与打工人保持一定距离）
+                    if (storyTimer === 0) {
+                        let validPosition = false;
+                        while (!validPosition) {
+                            bossPos.x = 50 + Math.random() * (W - 100);
+                            bossPos.y = 150 + Math.random() * (250);
+                            const distance = Math.sqrt(
+                                Math.pow(bossPos.x - workerPos.x, 2) +
+                                Math.pow(bossPos.y - workerPos.y, 2)
+                            );
+                            if (distance > 200) {
+                                validPosition = true;
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // 更新时间
+                storyTimer += deltaTime;
+
+                if (keys['ArrowLeft'] || keys['a']) {
+                    workerPos.x = Math.max(20, workerPos.x - 3);
+                }
+                if (keys['ArrowRight'] || keys['d']) {
+                    workerPos.x = Math.min(W - 50, workerPos.x + 3);
+                }
+                if (keys['ArrowUp'] || keys['w']) {
+                    workerPos.y = Math.max(100, workerPos.y - 3);
+                }
+                if (keys['ArrowDown'] || keys['s']) {
+                    workerPos.y = Math.min(350, workerPos.y + 3);
+                }
+
+                // 老板追逐逻辑
+                const bossSpeed = 2;
+                const dx = workerPos.x - bossPos.x;
+                const dy = workerPos.y - bossPos.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance > 10) {
+                    bossPos.x += (dx / distance) * bossSpeed;
+                    bossPos.y += (dy / distance) * bossSpeed;
+                }
+
+                // 老板碰撞检测
+                const bossDx = Math.abs(workerPos.x - bossPos.x);
+                const bossDy = Math.abs(workerPos.y - bossPos.y);
+                if (bossDx < 30 && bossDy < 30) {
+                    playSound('explosion');
+                    gameState = GameState.FAIL;
+                    stateTimer = 0;
+                    failReason = 'boss';
+                }
+
+                // 钥匙碰撞检测
+                if (!keyPos.collected) {
+                    const keyDx = Math.abs(workerPos.x - keyPos.x);
+                    const keyDy = Math.abs(workerPos.y - keyPos.y);
+                    if (keyDx < 30 && keyDy < 30) {
+                        keyPos.collected = true;
+                        player.hasKey = true;
+                        playSound('collect');
+                    }
+                }
+
+                // 门碰撞检测（扩大范围以适应打工人的移动区域）
+                const doorDx = Math.abs(workerPos.x + 15 - (doorPos.x + 30));
+                const doorDy = Math.abs(workerPos.y + 30 - (doorPos.y + 50));
+                doorHighlight = doorDx < 60 && doorDy < 80 && player.hasKey;
+
+                if (doorHighlight && (keys[' '] || keys['Enter'])) {
+                    playSound('door');
+                    previousState = gameState;
+                    gameState = GameState.BOOT;
+                    flashTimer = 500;
+                    flashState = 1;
+                }
+
+                // 时间限制检查
+                if (storyTimer >= storyTimeLimit) {
+                    playSound('explosion');
+                    gameState = GameState.FAIL;
+                    stateTimer = 0;
+                    failReason = 'time';
+                }
+            }
+
+            function updateSelectPlanet() {
+                selectTimer += deltaTime;
+
+                if (keys['ArrowLeft'] || keys['a']) {
+                    if (selectTimer > 200) {
+                        playSound('click');
+                        selectionIndex = (selectionIndex - 1 + 3) % 3;
+                        selectTimer = 0;
+                    }
+                }
+                if (keys['ArrowRight'] || keys['d']) {
+                    if (selectTimer > 200) {
+                        playSound('click');
+                        selectionIndex = (selectionIndex + 1) % 3;
+                        selectTimer = 0;
+                    }
+                }
+
+                if ((keys[' '] || keys['Enter']) && selectTimer > 500) {
+                    playSound('select');
+                    player.planet = selectionIndex;
+                    // 随机选择事件a或事件b
+                    if (Math.random() < 0.5) {
+                        gameState = GameState.PLAYING;
+                    } else {
+                        gameState = GameState.PLAYING_SNAKE;
+                        // 重置蛇状态
+                        snake.segments = [];
+                        snake2.segments = [];
+                        snake3.segments = [];
+                    }
+                    stateTimer = 0;
+                    startEngine();
+                }
+
+                if (stateTimer > 10000) {
+                    player.planet = 0;
+                    // 随机选择事件a或事件b
+                    if (Math.random() < 0.5) {
+                        gameState = GameState.PLAYING;
+                    } else {
+                        gameState = GameState.PLAYING_SNAKE;
+                        // 重置蛇状态
+                        snake.segments = [];
+                        snake2.segments = [];
+                        snake3.segments = [];
+                    }
+                    stateTimer = 0;
+                    startEngine();
+                }
+            }
+
+            function updatePlaying() {
+                player.totalDistance += 2;
+
+                if (keys['ArrowLeft'] || keys['a']) {
+                    player.x = Math.max(0, player.x - 4);
+                }
+                if (keys['ArrowRight'] || keys['d']) {
+                    player.x = Math.min(W - 32, player.x + 4);
+                }
+                if (keys['ArrowUp'] || keys['w']) {
+                    player.y = Math.max(H / 2, player.y - 3);
+                }
+                if (keys['ArrowDown'] || keys['s']) {
+                    player.y = Math.min(H - 40, player.y + 3);
+                }
+
+                if (player.invincible) {
+                    player.invincibleTimer -= deltaTime;
+                    if (player.invincibleTimer <= 0) {
+                        player.invincible = false;
+                    }
+                }
+
+                if (shakeTimer > 0) {
+                    shakeTimer -= deltaTime;
+                    if (shakeTimer <= 0) {
+                        shakeIntensity = 0;
+                    }
+                }
+
+                const stage = player.totalDistance < CONSTANTS.STAGE1_DISTANCE ? 0 :
+                             player.totalDistance < CONSTANTS.STAGE2_DISTANCE ? 1 : 2;
+
+                if (Math.random() < (stage === 0 ? 0.024 : stage === 1 ? 0.036 : 0.06)) {
+                    let x = Math.random() * (W - 40);
+                    let type = Math.random() < (stage === 2 ? 0.3 : 0.1) ? 'satellite' : 'meteor';
+                    if (type === 'satellite' || Math.abs(x - player.x) > 60) {
+                        let baseSpeed = stage === 0 ? 5.0 : stage === 1 ? 7.0 : 10.0;
+                        obstacles.push({
+                            x: x,
+                            y: -50,
+                            width: type === 'meteor' ? 20 : 30,
+                            height: type === 'meteor' ? 20 : 20,
+                            type: type,
+                            speed: baseSpeed,
+                            dx: (Math.random() - 0.5) * (type === 'satellite' ? 2 : 1.5)
+                        });
+                    }
+                }
+
+                obstacles.forEach((obs, index) => {
+                    obs.y += obs.speed;
+                    obs.x += obs.dx;
+
+                    if (obs.x < -obs.width || obs.x > W) {
+                        obstacles.splice(index, 1);
+                    }
+
+                    if (obs.y > H) {
+                        obstacles.splice(index, 1);
+                    }
+
+                    if (!player.invincible) {
+                        if (player.x < obs.x + obs.width &&
+                            player.x + 32 > obs.x &&
+                            player.y < obs.y + obs.height &&
+                            player.y + 32 > obs.y) {
+                            if (obs.type === 'meteor') {
+                                player.lives--;
+                                playSound('hit');
+                                player.invincible = true;
+                                player.invincibleTimer = 1500;
+                                shakeTimer = 300;
+                                shakeIntensity = 5;
+                                obstacles.splice(index, 1);
+                            } else {
+                                playSound('gravity');
+                                player.totalDistance = stage === 0 ? 0 : 
+                                                     stage === 1 ? CONSTANTS.STAGE1_DISTANCE : 
+                                                     CONSTANTS.STAGE2_DISTANCE;
+                                player.lives--;
+                                shakeTimer = 500;
+                                shakeIntensity = 8;
+                                obstacles.splice(index, 1);
+                            }
+                        }
+                    }
+                });
+
+                particles.forEach((p, index) => {
+                    p.y += p.speed;
+                    p.x += p.dx;
+                    p.life--;
+                    if (p.life <= 0) {
+                        particles.splice(index, 1);
+                    }
+                });
+
+                if (player.lives <= 0) {
+                    playSound('explosion');
+                    stopEngine();
+                    stopAllMusic();
+                    gameState = GameState.FAIL;
+                    stateTimer = 0;
+                    failReason = stage === 0 ? 'meteor' : 'satellite';
+                }
+
+                if (player.totalDistance >= CONSTANTS.TOTAL_DISTANCE) {
+                    playSound('whoosh');
+                    stopEngine();
+                    // 随机选择一个星球
+                    player.planet = Math.floor(Math.random() * 3);
+
+                    // 事件a通过后，降落在星球B返回第一幕，否则游戏结束
+                    if (player.planet === 1) {
+                        gameAttempts++;
+                        previousState = gameState;
+                        gameState = GameState.BOOT;
+                        flashTimer = 500;
+                        flashState = 1;
+                        stateTimer = 0;
+                    } else {
+                        // 检查降落的星球
+                        if (player.planet === 0) {
+                            // 降落在星球A，进入油画上色环节
+                            gameState = GameState.PAINTING;
+                            stateTimer = 0;
+                            resetPainting();
+                        } else if (player.planet === 1) {
+                            // 降落在星球B，游戏结束
+                            gameState = GameState.SUCCESS;
+                            stateTimer = 0;
+                            playPianoMusic();
+                        } else if (player.planet === 2) {
+                            // 降落在星球C，游戏结束
+                            gameState = GameState.SUCCESS;
+                            stateTimer = 0;
+                            playErhuMusic();
+                        }
+                    }
+                }
+            }
+
+            function updatePlayingSnake() {
+                // 初始化蛇
+                if (snake.segments.length === 0) {
+                    snake.segments = [
+                        { x: 100, y: 200 },
+                        { x: 80, y: 200 },
+                        { x: 60, y: 200 },
+                        { x: 40, y: 200 },
+                        { x: 20, y: 200 }
+                    ];
+                    snake.direction = 'right';
+                }
+
+                // 初始化第二只蛇
+                if (snake2.segments.length === 0) {
+                    snake2.segments = [
+                        { x: W - 120, y: 200 },
+                        { x: W - 100, y: 200 },
+                        { x: W - 80, y: 200 },
+                        { x: W - 60, y: 200 },
+                        { x: W - 40, y: 200 }
+                    ];
+                    snake2.direction = 'left';
+                }
+
+                // 初始化第三只蛇（不追逐飞船，随机移动）
+                if (snake3.segments.length === 0) {
+                    const startX = Math.random() < 0.5 ? 50 : W - 70;
+                    const startY = 50 + Math.random() * (H - 150);
+                    const directions = ['up', 'down', 'left', 'right'];
+                    snake3.segments = [
+                        { x: startX, y: startY },
+                        { x: startX, y: startY + 20 },
+                        { x: startX, y: startY + 40 },
+                        { x: startX, y: startY + 60 },
+                        { x: startX, y: startY + 80 }
+                    ];
+                    snake3.direction = directions[Math.floor(Math.random() * directions.length)];
+                }
+
+                // 控制飞船移动
+                const speed = player.invincible ? 6 * CONSTANTS.INVINCIBILITY_SPEED_BOOST : 6;
+                if (keys['ArrowLeft'] || keys['a']) {
+                    player.x = Math.max(0, player.x - speed);
+                }
+                if (keys['ArrowRight'] || keys['d']) {
+                    player.x = Math.min(W - 32, player.x + speed);
+                }
+                if (keys['ArrowUp'] || keys['w']) {
+                    player.y = Math.max(0, player.y - speed);
+                }
+                if (keys['ArrowDown'] || keys['s']) {
+                    player.y = Math.min(H - 32, player.y + speed);
+                }
+
+                // 更新无敌状态
+                if (player.invincible) {
+                    player.invincibleTimer -= deltaTime;
+                    if (player.invincibleTimer <= 0) {
+                        player.invincible = false;
+                        player.invincibilityCooldown = CONSTANTS.INVINCIBILITY_COOLDOWN;
+                    }
+                }
+
+                // 更新无敌冷却
+                if (player.invincibilityCooldown > 0) {
+                    player.invincibilityCooldown -= deltaTime;
+                }
+
+                // 移动蛇
+                snake.moveTimer += deltaTime;
+                if (snake.moveTimer >= snake.moveInterval) {
+                    snake.moveTimer = 0;
+
+                    // 移动蛇身
+                    for (let i = snake.segments.length - 1; i > 0; i--) {
+                        snake.segments[i].x = snake.segments[i - 1].x;
+                        snake.segments[i].y = snake.segments[i - 1].y;
+                    }
+
+                    // 蛇AI追逐飞船
+                    const head = snake.segments[0];
+                    const playerCenterX = player.x + 16;
+                    const playerCenterY = player.y + 16;
+                    const headCenterX = head.x + 10;
+                    const headCenterY = head.y + 10;
+
+                    const dx = playerCenterX - headCenterX;
+                    const dy = playerCenterY - headCenterY;
+
+                    // 根据飞船位置决定移动方向
+                    if (Math.abs(dx) > Math.abs(dy)) {
+                        // 水平距离更近，优先水平移动
+                        if (dx > 0) {
+                            head.x += 20;
+                            snake.direction = 'right';
+                        } else {
+                            head.x -= 20;
+                            snake.direction = 'left';
+                        }
+                    } else {
+                        // 垂直距离更近，优先垂直移动
+                        if (dy > 0) {
+                            head.y += 20;
+                            snake.direction = 'down';
+                        } else {
+                            head.y -= 20;
+                            snake.direction = 'up';
+                        }
+                    }
+
+                    // 蛇的边界检测和转向
+                    if (head.x < 0) {
+                        head.x = 0;
+                        snake.direction = 'right';
+                    } else if (head.x > W - 20) {
+                        head.x = W - 20;
+                        snake.direction = 'left';
+                    } else if (head.y < 0) {
+                        head.y = 0;
+                        snake.direction = 'down';
+                    } else if (head.y > H - 20) {
+                        head.y = H - 20;
+                        snake.direction = 'up';
+                    }
+                }
+
+                // 移动第二只蛇（使用不同的追逐策略：预测玩家移动方向）
+                snake2.moveTimer += deltaTime;
+                if (snake2.moveTimer >= snake2.moveInterval * 0.85) {
+                    snake2.moveTimer = 0;
+
+                    // 移动蛇身
+                    for (let i = snake2.segments.length - 1; i > 0; i--) {
+                        snake2.segments[i].x = snake2.segments[i - 1].x;
+                        snake2.segments[i].y = snake2.segments[i - 1].y;
+                    }
+
+                    // 蛇2 AI追逐飞船（使用预测策略）
+                    const head2 = snake2.segments[0];
+                    let predictedX = player.x + 16;
+                    let predictedY = player.y + 16;
+                    // 预测玩家下一步位置
+                    if (keys['ArrowLeft'] || keys['a']) predictedX -= 40;
+                    if (keys['ArrowRight'] || keys['d']) predictedX += 40;
+                    if (keys['ArrowUp'] || keys['w']) predictedY -= 40;
+                    if (keys['ArrowDown'] || keys['s']) predictedY += 40;
+
+                    const headCenterX2 = head2.x + 10;
+                    const headCenterY2 = head2.y + 10;
+
+                    const dx2 = predictedX - headCenterX2;
+                    const dy2 = predictedY - headCenterY2;
+
+                    // 蛇2优先垂直移动（与蛇1相反）
+                    if (Math.abs(dy2) >= Math.abs(dx2)) {
+                        if (dy2 > 0) {
+                            head2.y += 20;
+                            snake2.direction = 'down';
+                        } else {
+                            head2.y -= 20;
+                            snake2.direction = 'up';
+                        }
+                    } else {
+                        if (dx2 > 0) {
+                            head2.x += 20;
+                            snake2.direction = 'right';
+                        } else {
+                            head2.x -= 20;
+                            snake2.direction = 'left';
+                        }
+                    }
+
+                    // 蛇的边界检测和转向
+                    if (head2.x < 0) {
+                        head2.x = 0;
+                        snake2.direction = 'right';
+                    } else if (head2.x > W - 20) {
+                        head2.x = W - 20;
+                        snake2.direction = 'left';
+                    } else if (head2.y < 0) {
+                        head2.y = 0;
+                        snake2.direction = 'down';
+                    } else if (head2.y > H - 20) {
+                        head2.y = H - 20;
+                        snake2.direction = 'up';
+                    }
+                }
+
+                // 移动第三只蛇（随机移动，不追逐飞船）
+                snake3.moveTimer += deltaTime;
+                if (snake3.moveTimer >= snake3.moveInterval) {
+                    snake3.moveTimer = 0;
+
+                    // 移动蛇身
+                    for (let i = snake3.segments.length - 1; i > 0; i--) {
+                        snake3.segments[i].x = snake3.segments[i - 1].x;
+                        snake3.segments[i].y = snake3.segments[i - 1].y;
+                    }
+
+                    // 随机移动
+                    const head3 = snake3.segments[0];
+                    const directions = ['up', 'down', 'left', 'right'];
+
+                    // 30%概率改变方向
+                    if (Math.random() < 0.3) {
+                        snake3.direction = directions[Math.floor(Math.random() * directions.length)];
+                    }
+
+                    // 移动蛇头
+                    switch (snake3.direction) {
+                        case 'up': head3.y -= 20; break;
+                        case 'down': head3.y += 20; break;
+                        case 'left': head3.x -= 20; break;
+                        case 'right': head3.x += 20; break;
+                    }
+
+                    // 蛇的边界检测和反弹
+                    if (head3.x < 0) {
+                        head3.x = 0;
+                        snake3.direction = 'right';
+                    } else if (head3.x > W - 20) {
+                        head3.x = W - 20;
+                        snake3.direction = 'left';
+                    } else if (head3.y < 0) {
+                        head3.y = 0;
+                        snake3.direction = 'down';
+                    } else if (head3.y > H - 20) {
+                        head3.y = H - 20;
+                        snake3.direction = 'up';
+                    }
+                }
+
+                // 碰撞检测
+                const playerRect = { x: player.x, y: player.y, width: 32, height: 32 };
+
+                // 检测第一只蛇蛇头碰撞
+                const head = snake.segments[0];
+                const headRect = { x: head.x, y: head.y, width: 20, height: 20 };
+                if (!player.invincible && checkCollision(playerRect, headRect)) {
+                    playSound('explosion');
+                    stopEngine();
+                    stopAllMusic();
+                    gameState = GameState.FAIL;
+                    stateTimer = 0;
+                    failReason = 'snake';
+                }
+
+                // 检测第一只蛇蛇身碰撞
+                for (let i = 1; i < snake.segments.length; i++) {
+                    const segment = snake.segments[i];
+                    const segmentRect = { x: segment.x, y: segment.y, width: 20, height: 20 };
+                    if (!player.invincible && player.invincibilityCooldown <= 0 && checkCollision(playerRect, segmentRect)) {
+                        player.invincible = true;
+                        player.invincibleTimer = CONSTANTS.INVINCIBILITY_DURATION;
+                        playSound('collect');
+                    }
+                }
+
+                // 检测第二只蛇蛇头碰撞
+                const head2 = snake2.segments[0];
+                const headRect2 = { x: head2.x, y: head2.y, width: 20, height: 20 };
+                if (!player.invincible && checkCollision(playerRect, headRect2)) {
+                    playSound('explosion');
+                    stopEngine();
+                    stopAllMusic();
+                    gameState = GameState.FAIL;
+                    stateTimer = 0;
+                    failReason = 'snake';
+                }
+
+                // 检测第二只蛇蛇身碰撞
+                for (let i = 1; i < snake2.segments.length; i++) {
+                    const segment = snake2.segments[i];
+                    const segmentRect = { x: segment.x, y: segment.y, width: 20, height: 20 };
+                    if (!player.invincible && player.invincibilityCooldown <= 0 && checkCollision(playerRect, segmentRect)) {
+                        player.invincible = true;
+                        player.invincibleTimer = CONSTANTS.INVINCIBILITY_DURATION;
+                        playSound('collect');
+                    }
+                }
+
+                // 检测第三只蛇蛇身碰撞（不追逐飞船的那条）
+                for (let i = 1; i < snake3.segments.length; i++) {
+                    const segment = snake3.segments[i];
+                    const segmentRect = { x: segment.x, y: segment.y, width: 20, height: 20 };
+                    if (!player.invincible && player.invincibilityCooldown <= 0 && checkCollision(playerRect, segmentRect)) {
+                        player.invincible = true;
+                        player.invincibleTimer = CONSTANTS.INVINCIBILITY_DURATION;
+                        playSound('collect');
+                    }
+                }
+
+                // 检查时间是否结束
+                if (stateTimer >= CONSTANTS.SNAKE_EVENT_DURATION) {
+                    playSound('whoosh');
+                    stopEngine();
+                    // 随机选择一个星球
+                    player.planet = Math.floor(Math.random() * 3);
+
+                    // 事件b通过后，降落在星球B返回第一幕，否则游戏结束
+                    if (player.planet === 1) {
+                        gameAttempts++;
+                        previousState = gameState;
+                        gameState = GameState.BOOT;
+                        flashTimer = 500;
+                        flashState = 1;
+                        stateTimer = 0;
+                    } else {
+                        // 检查降落的星球
+                        if (player.planet === 0) {
+                            // 降落在星球A，进入油画上色环节
+                            gameState = GameState.PAINTING;
+                            stateTimer = 0;
+                            resetPainting();
+                        } else if (player.planet === 1) {
+                            // 降落在星球B，游戏结束
+                            gameState = GameState.SUCCESS;
+                            stateTimer = 0;
+                            playPianoMusic();
+                        } else if (player.planet === 2) {
+                            // 降落在星球C，游戏结束
+                            gameState = GameState.SUCCESS;
+                            stateTimer = 0;
+                            playErhuMusic();
+                        }
+                    }
+                }
+            }
+
+            function resetPainting() {
+                painting.selectedColor = '#87CEEB';
+                painting.paintedElements = {
+                    sky: null,
+                    cloud1: null,
+                    cloud2: null,
+                    cloud3: null,
+                    ground: null,
+                    bird1: null,
+                    bird2: null,
+                    bird3: null
+                };
+            }
+
+            function handlePaintingClick(clickX, clickY) {
+                const paintingArea = {
+                    x: W / 2 - 250,
+                    y: 80,
+                    width: 500,
+                    height: 320
+                };
+
+                if (clickX >= paintingArea.x && clickX <= paintingArea.x + paintingArea.width &&
+                    clickY >= paintingArea.y && clickY <= paintingArea.y + paintingArea.height) {
+
+                    const localX = clickX - paintingArea.x;
+                    const localY = clickY - paintingArea.y;
+
+                    // 检测点击的天空区域
+                    if (localY < 180 && painting.paintedElements.sky === null) {
+                        painting.paintedElements.sky = painting.selectedColor;
+                        playSound('collect');
+                        checkPaintingComplete();
+                        return;
+                    }
+
+                    // 检测点击的云朵
+                    if (localY < 150) {
+                        if (localX > 80 && localX < 180 && localY > 60 && localY < 120 && painting.paintedElements.cloud1 === null) {
+                            painting.paintedElements.cloud1 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                        if (localX > 250 && localX < 370 && localY > 40 && localY < 100 && painting.paintedElements.cloud2 === null) {
+                            painting.paintedElements.cloud2 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                        if (localX > 380 && localX < 480 && localY > 90 && localY < 140 && painting.paintedElements.cloud3 === null) {
+                            painting.paintedElements.cloud3 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                    }
+
+                    // 检测点击的飞鸟
+                    if (localY > 50 && localY < 160) {
+                        if (localX > 150 && localX < 200 && painting.paintedElements.bird1 === null) {
+                            painting.paintedElements.bird1 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                        if (localX > 320 && localX < 360 && painting.paintedElements.bird2 === null) {
+                            painting.paintedElements.bird2 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                        if (localX > 420 && localX < 470 && painting.paintedElements.bird3 === null) {
+                            painting.paintedElements.bird3 = painting.selectedColor;
+                            playSound('collect');
+                            checkPaintingComplete();
+                            return;
+                        }
+                    }
+
+                    // 检测点击的大地
+                    if (localY >= 180 && painting.paintedElements.ground === null) {
+                        painting.paintedElements.ground = painting.selectedColor;
+                        playSound('collect');
+                        checkPaintingComplete();
+                        return;
+                    }
+                }
+
+                // 检测颜料选择
+                const colorButtonSize = 40;
+                const colorStartX = W / 2 - 240;
+                const colorStartY = 420;
+
+                for (let i = 0; i < paintingColors.length; i++) {
+                    const btnX = colorStartX + (i % 6) * 45;
+                    const btnY = colorStartY + Math.floor(i / 6) * 45;
+
+                    if (clickX >= btnX && clickX <= btnX + colorButtonSize &&
+                        clickY >= btnY && clickY <= btnY + colorButtonSize) {
+                        painting.selectedColor = paintingColors[i].color;
+                        playSound('click');
+                        return;
+                    }
+                }
+            }
+
+            function checkPaintingComplete() {
+                const elements = painting.paintedElements;
+                if (elements.sky && elements.cloud1 && elements.cloud2 && elements.cloud3 &&
+                    elements.ground && elements.bird1 && elements.bird2 && elements.bird3) {
+                    // 全部上色完成，游戏通关
+                    stopAllMusic();
+                    playGuitarMusic();
+                    gameState = GameState.SUCCESS;
+                    stateTimer = 0;
+                }
+            }
+
+            function renderPainting() {
+                // 绘制渐变背景
+                const bgGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W);
+                bgGradient.addColorStop(0, '#87CEEB');
+                bgGradient.addColorStop(1, '#E0F7FA');
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制标题
+                ctx.fillStyle = '#333333';
+                ctx.font = 'bold 28px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('油画上色游戏', W / 2, 40);
+
+                ctx.font = '16px Arial';
+                ctx.fillText('点击下方元素进行上色', W / 2, 65);
+
+                // 绘制画框
+                const frameX = W / 2 - 260;
+                const frameY = 75;
+                const frameW = 520;
+                const frameH = 340;
+
+                // 画框阴影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(frameX + 5, frameY + 5, frameW, frameH);
+
+                // 画框底色（未上色区域为灰色）
+                ctx.fillStyle = '#D3D3D3';
+                ctx.fillRect(frameX, frameY, frameW, frameH);
+
+                // 绘制天空（未上色为浅灰色，上色后为元素独立颜色）
+                const skyColor = painting.paintedElements.sky !== null ? painting.paintedElements.sky : '#A9A9A9';
+                ctx.fillStyle = skyColor;
+                ctx.fillRect(frameX, frameY, frameW, 180);
+
+                // 绘制云朵1
+                const cloud1Color = painting.paintedElements.cloud1 !== null ? painting.paintedElements.cloud1 : '#C0C0C0';
+                ctx.fillStyle = cloud1Color;
+                ctx.beginPath();
+                ctx.arc(frameX + 130, frameY + 90, 40, 0, Math.PI * 2);
+                ctx.arc(frameX + 170, frameY + 85, 35, 0, Math.PI * 2);
+                ctx.arc(frameX + 210, frameY + 90, 30, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制云朵2
+                const cloud2Color = painting.paintedElements.cloud2 !== null ? painting.paintedElements.cloud2 : '#C0C0C0';
+                ctx.fillStyle = cloud2Color;
+                ctx.beginPath();
+                ctx.arc(frameX + 310, frameY + 70, 35, 0, Math.PI * 2);
+                ctx.arc(frameX + 345, frameY + 65, 30, 0, Math.PI * 2);
+                ctx.arc(frameX + 375, frameY + 70, 28, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制云朵3
+                const cloud3Color = painting.paintedElements.cloud3 !== null ? painting.paintedElements.cloud3 : '#C0C0C0';
+                ctx.fillStyle = cloud3Color;
+                ctx.beginPath();
+                ctx.arc(frameX + 420, frameY + 115, 32, 0, Math.PI * 2);
+                ctx.arc(frameX + 450, frameY + 110, 28, 0, Math.PI * 2);
+                ctx.arc(frameX + 475, frameY + 115, 25, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制飞鸟1
+                const bird1Color = painting.paintedElements.bird1 !== null ? painting.paintedElements.bird1 : '#696969';
+                ctx.strokeStyle = bird1Color;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(frameX + 155, frameY + 130);
+                ctx.quadraticCurveTo(frameX + 165, frameY + 120, frameX + 175, frameY + 130);
+                ctx.moveTo(frameX + 175, frameY + 130);
+                ctx.quadraticCurveTo(frameX + 185, frameY + 120, frameX + 195, frameY + 130);
+                ctx.stroke();
+
+                // 绘制飞鸟2
+                const bird2Color = painting.paintedElements.bird2 !== null ? painting.paintedElements.bird2 : '#696969';
+                ctx.strokeStyle = bird2Color;
+                ctx.beginPath();
+                ctx.moveTo(frameX + 325, frameY + 140);
+                ctx.quadraticCurveTo(frameX + 335, frameY + 130, frameX + 345, frameY + 140);
+                ctx.moveTo(frameX + 345, frameY + 140);
+                ctx.quadraticCurveTo(frameX + 355, frameY + 130, frameX + 365, frameY + 140);
+                ctx.stroke();
+
+                // 绘制飞鸟3
+                const bird3Color = painting.paintedElements.bird3 !== null ? painting.paintedElements.bird3 : '#696969';
+                ctx.strokeStyle = bird3Color;
+                ctx.beginPath();
+                ctx.moveTo(frameX + 425, frameY + 135);
+                ctx.quadraticCurveTo(frameX + 435, frameY + 125, frameX + 445, frameY + 135);
+                ctx.moveTo(frameX + 445, frameY + 135);
+                ctx.quadraticCurveTo(frameX + 455, frameY + 125, frameX + 465, frameY + 135);
+                ctx.stroke();
+
+                // 绘制大地
+                const groundColor = painting.paintedElements.ground !== null ? painting.paintedElements.ground : '#8B7355';
+                ctx.fillStyle = groundColor;
+                ctx.fillRect(frameX, frameY + 180, frameW, 160);
+
+                // 大地纹理（绿色使用大地的颜色深一点）
+                ctx.fillStyle = painting.paintedElements.ground !== null ? painting.paintedElements.ground : '#6B5344';
+                ctx.beginPath();
+                ctx.moveTo(frameX, frameY + 180);
+                for (let x = frameX; x <= frameX + frameW; x += 20) {
+                    ctx.lineTo(x, frameY + 190 + Math.sin((x - frameX) / 30) * 10);
+                }
+                ctx.lineTo(frameX + frameW, frameY + 340);
+                ctx.lineTo(frameX, frameY + 340);
+                ctx.closePath();
+                ctx.fill();
+
+                // 画框边框
+                ctx.strokeStyle = '#8B4513';
+                ctx.lineWidth = 8;
+                ctx.strokeRect(frameX, frameY, frameW, frameH);
+
+                // 绘制画架
+                ctx.fillStyle = '#654321';
+                ctx.fillRect(frameX + 240, frameY + 340, 40, 60);
+                ctx.fillRect(frameX - 20, frameY + 395, frameW + 40, 15);
+
+                // 绘制颜料选择区标题
+                ctx.fillStyle = '#333333';
+                ctx.font = 'bold 18px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('选择颜料', W / 2, 405);
+
+                // 绘制颜料选择按钮
+                const colorButtonSize = 40;
+                const colorStartX = W / 2 - 240;
+                const colorStartY = 420;
+
+                for (let i = 0; i < paintingColors.length; i++) {
+                    const btnX = colorStartX + (i % 6) * 45;
+                    const btnY = colorStartY + Math.floor(i / 6) * 45;
+
+                    // 按钮背景
+                    ctx.fillStyle = paintingColors[i].color;
+                    ctx.beginPath();
+                    ctx.roundRect(btnX, btnY, colorButtonSize, colorButtonSize, 8);
+                    ctx.fill();
+
+                    // 按钮边框（选中状态）
+                    if (painting.selectedColor === paintingColors[i].color) {
+                        ctx.strokeStyle = '#FFD700';
+                        ctx.lineWidth = 4;
+                        ctx.stroke();
+                    } else {
+                        ctx.strokeStyle = '#333333';
+                        ctx.lineWidth = 1;
+                        ctx.stroke();
+                    }
+                }
+
+                // 绘制当前选中颜色
+                ctx.fillStyle = '#333333';
+                ctx.font = '14px Arial';
+                ctx.textAlign = 'left';
+                ctx.fillText('当前颜色:', W / 2 + 40, 435);
+
+                ctx.fillStyle = painting.selectedColor;
+                ctx.beginPath();
+                ctx.roundRect(W / 2 + 100, 420, 40, 40, 8);
+                ctx.fill();
+                ctx.strokeStyle = '#333333';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 绘制进度
+                const totalElements = 8;
+                const paintedCount = Object.values(painting.paintedElements).filter(v => v).length;
+                ctx.fillStyle = '#333333';
+                ctx.font = 'bold 16px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`上色进度: ${paintedCount}/${totalElements}`, W / 2, H - 20);
+            }
+
+            function updatePlayingClick() {
+                // 初始化事件c
+                if (clickEvent.spawnedCount === 0 && clickEvent.lastSpawnTime === 0) {
+                    clickEvent.lastSpawnTime = stateTimer;
+                    clickEvent.missedClicks = 0;
+                    clickEvent.successfulClicks = 0;
+                    clickEvent.meteors = [];
+                    clickEvent.activeMeteor = null;
+                }
+
+                // 检查是否生成了所有陨石
+                if (clickEvent.spawnedCount >= CONSTANTS.CLICK_EVENT_TOTAL) {
+                    // 事件结束，检查结果
+                    if (clickEvent.successfulClicks > CONSTANTS.CLICK_EVENT_TARGET) {
+                        // 成功，点击数大于18
+                        playSound('whoosh');
+                        stopEngine();
+                        player.planet = Math.floor(Math.random() * 3);
+
+                        // 检查是否降落在星球B
+                        if (player.planet === 1) {
+                            gameAttempts++;
+                            previousState = gameState;
+                            gameState = GameState.BOOT;
+                            flashTimer = 500;
+                            flashState = 1;
+                            stateTimer = 0;
+                        } else {
+                            // 检查降落的星球
+                            if (player.planet === 0) {
+                                // 降落在星球A，进入油画上色环节
+                                gameState = GameState.PAINTING;
+                                stateTimer = 0;
+                                resetPainting();
+                            } else if (player.planet === 1) {
+                                // 降落在星球B，游戏结束
+                                gameState = GameState.SUCCESS;
+                                stateTimer = 0;
+                                playPianoMusic();
+                            } else if (player.planet === 2) {
+                                // 降落在星球C，游戏结束
+                                gameState = GameState.SUCCESS;
+                                stateTimer = 0;
+                                playErhuMusic();
+                            }
+                        }
+                    } else {
+                        // 失败，点击数小于等于18
+                        playSound('explosion');
+                        stopEngine();
+                        stopAllMusic();
+                        gameState = GameState.FAIL;
+                        stateTimer = 0;
+                        failReason = 'click';
+                    }
+                    return;
+                }
+
+                // 生成新陨石
+                if (stateTimer - clickEvent.lastSpawnTime >= CONSTANTS.CLICK_EVENT_INTERVAL) {
+                    clickEvent.lastSpawnTime = stateTimer;
+                    clickEvent.spawnedCount++;
+
+                    // 生成随机位置的陨石
+                    const meteor = {
+                        x: 50 + Math.random() * (W - 100),
+                        y: 50 + Math.random() * (H - 100),
+                        size: 40 + Math.random() * 30,
+                        rotation: Math.random() * Math.PI * 2,
+                        rotationSpeed: (Math.random() - 0.5) * 0.1,
+                        spawned: stateTimer,
+                        clicked: false
+                    };
+                    clickEvent.activeMeteor = meteor;
+                    clickEvent.meteorTimer = stateTimer;
+                }
+
+                // 更新当前陨石旋转
+                if (clickEvent.activeMeteor && !clickEvent.activeMeteor.clicked) {
+                    clickEvent.activeMeteor.rotation += clickEvent.activeMeteor.rotationSpeed;
+
+                    // 检查陨石是否超时未点击
+                    if (stateTimer - clickEvent.meteorTimer >= CONSTANTS.CLICK_EVENT_DURATION) {
+                        // 陨石消失，算作未点击
+                        clickEvent.missedClicks++;
+                        clickEvent.activeMeteor = null;
+
+                        // 检查是否有3次未成功点击
+                        if (clickEvent.missedClicks >= 3) {
+                            playSound('explosion');
+                            stopEngine();
+                            stopAllMusic();
+                            gameState = GameState.FAIL;
+                            stateTimer = 0;
+                            failReason = 'click';
+                        }
+                    }
+                }
+            }
+
+            function checkCollision(rect1, rect2) {
+                return rect1.x < rect2.x + rect2.width &&
+                       rect1.x + rect1.width > rect2.x &&
+                       rect1.y < rect2.y + rect2.height &&
+                       rect1.y + rect1.height > rect2.y;
+            }
+
+            function drawPixelText(text, x, y, size, color) {
+                ctx.fillStyle = color;
+                ctx.font = `${size}px Arial`;
+                ctx.fillText(text, Math.floor(x), Math.floor(y));
+            }
+
+            function drawWorker(x, y, state) {
+                ctx.fillStyle = '#ffdbac';
+                ctx.beginPath();
+                ctx.arc(x + 20, y + 10, 8, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#333333';
+                ctx.beginPath();
+                ctx.arc(x + 20, y + 10, 8, Math.PI, Math.PI * 2);
+                ctx.lineTo(x + 28, y + 15);
+                ctx.lineTo(x + 12, y + 15);
+                ctx.closePath();
+                ctx.fill();
+
+                if (state === 1) {
+                    ctx.fillStyle = '#ff0000';
+                    ctx.beginPath();
+                    ctx.arc(x + 17, y + 8, 2, 0, Math.PI * 2);
+                    ctx.arc(x + 23, y + 8, 2, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.fillStyle = '#000000';
+                    ctx.fillRect(x + 17, y + 8, 2, 2);
+                    ctx.fillRect(x + 23, y + 8, 2, 2);
+                }
+
+                ctx.fillStyle = '#333366';
+                ctx.fillRect(x + 16, y + 20, 8, 12);
+                ctx.fillRect(x + 12, y + 32, 16, 8);
+                ctx.fillRect(x + 12, y + 32, 4, 16);
+                ctx.fillRect(x + 24, y + 32, 4, 16);
+
+                ctx.fillStyle = '#ffdbac';
+                ctx.fillRect(x + 8, y + 22, 6, 4);
+                ctx.fillRect(x + 4, y + 20, 6, 6);
+                ctx.fillRect(x + 26, y + 22, 6, 4);
+                ctx.fillRect(x + 30, y + 20, 6, 6);
+            }
+
+            function drawBoss(x, y) {
+                // 绘制老板头部
+                ctx.fillStyle = '#ffcc99';
+                ctx.beginPath();
+                ctx.arc(x + 25, y + 15, 10, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制老板眼睛
+                ctx.fillStyle = '#ff0000';
+                ctx.beginPath();
+                ctx.arc(x + 22, y + 13, 2, 0, Math.PI * 2);
+                ctx.arc(x + 28, y + 13, 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制老板嘴巴
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(x + 20, y + 18);
+                ctx.lineTo(x + 30, y + 18);
+                ctx.stroke();
+
+                // 绘制老板身体
+                ctx.fillStyle = '#003366';
+                ctx.fillRect(x + 15, y + 25, 20, 15);
+                ctx.fillRect(x + 10, y + 40, 30, 10);
+
+                // 绘制老板手臂
+                ctx.fillStyle = '#003366';
+                ctx.fillRect(x + 10, y + 25, 5, 15);
+                ctx.fillRect(x + 35, y + 25, 5, 15);
+
+                // 绘制老板腿部
+                ctx.fillStyle = '#003366';
+                ctx.fillRect(x + 15, y + 50, 8, 12);
+                ctx.fillRect(x + 27, y + 50, 8, 12);
+            }
+
+            function drawDoor(x, y, highlight) {
+                ctx.fillStyle = highlight ? '#ffcc00' : '#654321';
+                ctx.fillRect(x, y, 60, 100);
+                ctx.fillStyle = '#8b4513';
+                ctx.fillRect(x + 5, y + 5, 50, 90);
+                ctx.fillStyle = '#333';
+                ctx.fillRect(x + 45, y + 40, 10, 20);
+                ctx.fillStyle = '#444';
+                ctx.fillRect(x + 47, y + 42, 6, 16);
+            }
+
+            function drawPlanet(x, y, type, selected) {
+                ctx.save();
+                ctx.translate(x, y);
+
+                if (selected) {
+                    ctx.shadowColor = '#ffff00';
+                    ctx.shadowBlur = 20;
+                }
+
+                switch (type) {
+                    case 0:
+                        ctx.fillStyle = '#4CAF50';
+                        break;
+                    case 1:
+                        ctx.fillStyle = '#2196F3';
+                        break;
+                    case 2:
+                        ctx.fillStyle = '#FF9800';
+                        break;
+                }
+
+                ctx.beginPath();
+                ctx.arc(0, 0, 30, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (type === 0) {
+                    ctx.fillStyle = '#8BC34A';
+                    for (let i = 0; i < 5; i++) {
+                        ctx.beginPath();
+                        ctx.arc(-20 + i * 10, -10, 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                } else if (type === 1) {
+                    ctx.fillStyle = '#03A9F4';
+                    ctx.fillRect(-20, -10, 40, 5);
+                    ctx.fillRect(-15, -5, 30, 5);
+                } else if (type === 2) {
+                    ctx.fillStyle = '#FF5722';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#FF9800';
+                    ctx.font = '16px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('?', 0, 5);
+                }
+
+                ctx.restore();
+            }
+
+            function drawSpaceship(x, y, invincible) {
+                if (invincible) {
+                    const haloGradient = ctx.createRadialGradient(x + 16, y + 16, 0, x + 16, y + 16, 35);
+                    haloGradient.addColorStop(0, 'rgba(255, 215, 0, 0.4)');
+                    haloGradient.addColorStop(0.5, 'rgba(255, 215, 0, 0.2)');
+                    haloGradient.addColorStop(1, 'rgba(255, 215, 0, 0)');
+                    ctx.fillStyle = haloGradient;
+                    ctx.beginPath();
+                    ctx.arc(x + 16, y + 16, 35, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.strokeStyle = '#FFD700';
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.arc(x + 16, y + 16, 28, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    if (Math.floor(Date.now() / 100) % 2 === 0) {
+                        ctx.globalAlpha = 0.5;
+                    }
+                }
+
+                const gradient = ctx.createLinearGradient(x, y, x, y + 32);
+                gradient.addColorStop(0, '#888888');
+                gradient.addColorStop(1, '#444444');
+                ctx.fillStyle = gradient;
+                ctx.fillRect(x + 8, y, 16, 20);
+
+                ctx.fillStyle = '#333333';
+                ctx.fillRect(x + 4, y + 15, 8, 10);
+                ctx.fillRect(x + 20, y + 15, 8, 10);
+
+                ctx.fillStyle = '#FF6600';
+                ctx.beginPath();
+                ctx.moveTo(x + 8, y + 20);
+                ctx.lineTo(x + 16, y + 32);
+                ctx.lineTo(x + 24, y + 20);
+                ctx.fill();
+
+                ctx.globalAlpha = 1;
+            }
+
+            function renderStory() {
+                // 创建3D室内场景渐变背景
+                const roomGradient = ctx.createLinearGradient(0, 0, 0, H);
+                roomGradient.addColorStop(0, '#1a1520');
+                roomGradient.addColorStop(0.3, '#2d2535');
+                roomGradient.addColorStop(0.7, '#3d3545');
+                roomGradient.addColorStop(1, '#4d4555');
+                ctx.fillStyle = roomGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制3D木地板（透视效果）
+                const floorGradient = ctx.createLinearGradient(0, 350, 0, H);
+                floorGradient.addColorStop(0, '#5a3d2b');
+                floorGradient.addColorStop(0.5, '#8b5a3c');
+                floorGradient.addColorStop(1, '#6b4a2b');
+                ctx.fillStyle = floorGradient;
+                ctx.fillRect(0, 350, W, 130);
+
+                // 木地板纹理（3D木板效果）
+                for (let i = 0; i < W; i += 60) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+                    ctx.fillRect(i, 350, 2, 130);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+                    ctx.fillRect(i + 2, 350, 1, 130);
+                }
+
+                // 绘制3D桌子
+                const tableGradient = ctx.createLinearGradient(0, 220, 0, 350);
+                tableGradient.addColorStop(0, '#a0724a');
+                tableGradient.addColorStop(0.3, '#8b5a3c');
+                tableGradient.addColorStop(1, '#6b4a2b');
+                ctx.fillStyle = tableGradient;
+                ctx.fillRect(40, 220, 220, 130);
+
+                // 桌面厚度（3D效果）
+                ctx.fillStyle = '#6b4a2b';
+                ctx.fillRect(40, 340, 220, 15);
+
+                // 桌腿（带阴影）
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(55, 355, 12, 45);
+                ctx.fillRect(245, 355, 12, 45);
+                ctx.fillStyle = '#7b5a3c';
+                ctx.fillRect(50, 350, 10, 40);
+                ctx.fillRect(240, 350, 10, 40);
+
+                // 绘制3D电脑显示器
+                // 显示器背面
+                ctx.fillStyle = '#1a1a1a';
+                ctx.fillRect(55, 235, 110, 75);
+                // 显示器边框
+                const monitorGradient = ctx.createLinearGradient(60, 240, 60, 300);
+                monitorGradient.addColorStop(0, '#3a3a3a');
+                monitorGradient.addColorStop(0.5, '#2a2a2a');
+                monitorGradient.addColorStop(1, '#1a1a1a');
+                ctx.fillStyle = monitorGradient;
+                ctx.fillRect(60, 240, 100, 60);
+
+                // 屏幕
+                const screenGradient = ctx.createRadialGradient(110, 270, 0, 110, 270, 50);
+                screenGradient.addColorStop(0, '#1a3a5a');
+                screenGradient.addColorStop(0.7, '#0a2a4a');
+                screenGradient.addColorStop(1, '#051a2a');
+                ctx.fillStyle = screenGradient;
+                ctx.fillRect(65, 245, 90, 50);
+
+                // 屏幕内容
+                ctx.fillStyle = '#00ff88';
+                ctx.font = '11px Arial';
+                ctx.fillText('加班中...', 70, 265);
+                ctx.font = '9px Arial';
+                ctx.fillText('文档: 0/100', 70, 280);
+                ctx.fillText('进度: ████░░░░', 70, 292);
+
+                // 屏幕反光效果
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+                ctx.beginPath();
+                ctx.moveTo(65, 245);
+                ctx.lineTo(120, 245);
+                ctx.lineTo(65, 275);
+                ctx.closePath();
+                ctx.fill();
+
+                // 显示器底座
+                ctx.fillStyle = '#2a2a2a';
+                ctx.fillRect(95, 300, 30, 10);
+                ctx.fillRect(100, 305, 20, 30);
+
+                // 绘制3D咖啡杯
+                const cupGradient = ctx.createRadialGradient(185, 275, 0, 185, 275, 18);
+                cupGradient.addColorStop(0, '#6a5040');
+                cupGradient.addColorStop(0.7, '#4a3020');
+                cupGradient.addColorStop(1, '#3a2010');
+                ctx.fillStyle = cupGradient;
+                ctx.beginPath();
+                ctx.arc(185, 278, 18, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 咖啡液面
+                ctx.fillStyle = '#3a2010';
+                ctx.beginPath();
+                ctx.arc(185, 280, 15, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 咖啡杯高光
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+                ctx.beginPath();
+                ctx.arc(180, 273, 5, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 咖啡杯手柄
+                ctx.strokeStyle = '#4a3020';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.arc(200, 278, 10, -Math.PI / 2, Math.PI / 2);
+                ctx.stroke();
+
+                // 蒸汽效果
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                for (let i = 0; i < 3; i++) {
+                    const steamY = 255 - (stateTimer / 50 + i * 10) % 30;
+                    const steamX = 180 + Math.sin(stateTimer / 100 + i) * 5;
+                    ctx.beginPath();
+                    ctx.arc(steamX, steamY, 4 - i, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D闹钟
+                // 闹钟阴影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.beginPath();
+                ctx.ellipse(225, 205, 22, 8, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 闹钟主体
+                const clockGradient = ctx.createRadialGradient(220, 195, 0, 220, 200, 25);
+                clockGradient.addColorStop(0, '#5a5a5a');
+                clockGradient.addColorStop(0.7, '#3a3a3a');
+                clockGradient.addColorStop(1, '#2a2a2a');
+                ctx.fillStyle = clockGradient;
+                ctx.beginPath();
+                ctx.arc(220, 200, 22, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 闹钟表盘
+                ctx.fillStyle = '#f5f5f0';
+                ctx.beginPath();
+                ctx.arc(220, 200, 18, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 闹钟数字
+                ctx.fillStyle = '#333333';
+                ctx.font = '8px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('8', 220, 188);
+                ctx.fillText('12', 232, 203);
+                ctx.fillText('6', 220, 218);
+                ctx.fillText('9', 207, 203);
+
+                // 闹钟指针
+                const seconds = new Date().getSeconds();
+                const minutes = new Date().getMinutes();
+                const secondsAngle = (seconds / 60) * Math.PI * 2 - Math.PI / 2;
+                const minutesAngle = (minutes / 60) * Math.PI * 2 + (seconds / 60) * (Math.PI / 30) - Math.PI / 2;
+
+                ctx.strokeStyle = '#333333';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(220, 200);
+                ctx.lineTo(220 + Math.cos(secondsAngle) * 14, 200 + Math.sin(secondsAngle) * 14);
+                ctx.stroke();
+
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(220, 200);
+                ctx.lineTo(220 + Math.cos(minutesAngle) * 11, 200 + Math.sin(minutesAngle) * 11);
+                ctx.stroke();
+
+                // 闹钟中心点
+                ctx.fillStyle = '#cc0000';
+                ctx.beginPath();
+                ctx.arc(220, 200, 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.textAlign = 'left';
+
+                // 绘制钥匙（3D效果）
+                if (!keyPos.collected) {
+                    // 钥匙阴影
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                    ctx.beginPath();
+                    ctx.ellipse(keyPos.x, keyPos.y + 20, 12, 5, 0, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 钥匙发光效果
+                    ctx.shadowColor = '#ffd700';
+                    ctx.shadowBlur = 20;
+
+                    // 钥匙主体
+                    const keyGradient = ctx.createRadialGradient(keyPos.x - 3, keyPos.y - 3, 0, keyPos.x, keyPos.y, 12);
+                    keyGradient.addColorStop(0, '#ffec8b');
+                    keyGradient.addColorStop(0.5, '#ffd700');
+                    keyGradient.addColorStop(1, '#daa520');
+                    ctx.fillStyle = keyGradient;
+                    ctx.beginPath();
+                    ctx.arc(keyPos.x, keyPos.y, 10, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 钥匙柄
+                    ctx.fillStyle = '#daa520';
+                    ctx.fillRect(keyPos.x - 4, keyPos.y + 5, 8, 18);
+                    ctx.fillStyle = '#ffd700';
+                    ctx.fillRect(keyPos.x - 3, keyPos.y + 6, 6, 16);
+
+                    // 钥匙齿
+                    ctx.fillStyle = '#b8860b';
+                    ctx.fillRect(keyPos.x + 4, keyPos.y + 12, 6, 4);
+                    ctx.fillRect(keyPos.x + 4, keyPos.y + 18, 4, 3);
+
+                    // 钥匙孔
+                    ctx.fillStyle = '#8b7500';
+                    ctx.beginPath();
+                    ctx.arc(keyPos.x, keyPos.y + 10, 2, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.shadowBlur = 0;
+
+                    // 钥匙提示文字
+                    ctx.fillStyle = '#ffd700';
+                    ctx.font = 'bold 12px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('钥匙', keyPos.x, keyPos.y - 20);
+                    ctx.textAlign = 'left';
+                }
+
+                // 绘制3D门
+                // 门框阴影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                ctx.fillRect(doorPos.x + 5, doorPos.y + 5, 70, 110);
+
+                // 门框
+                ctx.fillStyle = '#5a4030';
+                ctx.fillRect(doorPos.x - 5, doorPos.y - 5, 80, 120);
+
+                // 门主体
+                const doorGradient = ctx.createLinearGradient(doorPos.x, doorPos.y, doorPos.x + 70, doorPos.y + 110);
+                doorGradient.addColorStop(0, '#8b5a3c');
+                doorGradient.addColorStop(0.3, '#7a4a2c');
+                doorGradient.addColorStop(0.7, '#6b3a1c');
+                doorGradient.addColorStop(1, '#5a2a0c');
+                ctx.fillStyle = doorGradient;
+                ctx.fillRect(doorPos.x, doorPos.y, 70, 110);
+
+                // 门板装饰
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+                ctx.fillRect(doorPos.x + 10, doorPos.y + 10, 50, 40);
+                ctx.fillRect(doorPos.x + 10, doorPos.y + 60, 50, 40);
+
+                // 门高光
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+                ctx.fillRect(doorPos.x, doorPos.y, 5, 110);
+
+                // 门把手
+                ctx.fillStyle = '#daa520';
+                ctx.beginPath();
+                ctx.arc(doorPos.x + 60, doorPos.y + 60, 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#b8860b';
+                ctx.beginPath();
+                ctx.arc(doorPos.x + 60, doorPos.y + 60, 3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 门高亮效果
+                if (doorHighlight) {
+                    ctx.shadowColor = '#00ff00';
+                    ctx.shadowBlur = 25;
+                    ctx.strokeStyle = '#00ff00';
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(doorPos.x - 2, doorPos.y - 2, 74, 114);
+                    ctx.shadowBlur = 0;
+                }
+
+                // 绘制"逃离"标签
+                if (Math.floor(stateTimer / 300) % 2 === 0) {
+                    ctx.fillStyle = '#ff4444';
+                    ctx.font = 'bold 16px Arial';
+                    ctx.shadowColor = '#ff0000';
+                    ctx.shadowBlur = 10;
+                    ctx.textAlign = 'center';
+                    ctx.fillText('逃离', doorPos.x + 35, doorPos.y - 10);
+                    ctx.shadowBlur = 0;
+                    ctx.textAlign = 'left';
+                }
+
+                // 绘制老板（3D效果）
+                drawBoss(bossPos.x, bossPos.y);
+
+                // 绘制打工人，添加动画效果（3D）
+                const workerY = workerPos.y + Math.sin(stateTimer / 200) * 2;
+                drawWorker(workerPos.x, workerY, player.lives < CONSTANTS.INITIAL_LIVES ? 1 : 0);
+
+                // 绘制3D倒计时
+                const timeLeft = Math.max(0, Math.floor((storyTimeLimit - storyTimer) / 1000));
+
+                // 倒计时背景
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.beginPath();
+                ctx.roundRect(W - 130, 10, 120, 40, 10);
+                ctx.fill();
+
+                // 倒计时数字
+                if (timeLeft <= 3) {
+                    ctx.shadowColor = '#ff0000';
+                    ctx.shadowBlur = 15;
+                    ctx.fillStyle = '#ff4444';
+                } else if (timeLeft <= 5) {
+                    ctx.fillStyle = '#ffaa00';
+                } else {
+                    ctx.fillStyle = '#ffffff';
+                }
+                ctx.font = 'bold 24px Arial';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${timeLeft}s`, W - 20, 40);
+                ctx.shadowBlur = 0;
+                ctx.textAlign = 'left';
+
+                // 绘制提示文字（3D效果）
+                if (doorHighlight && player.hasKey) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                    ctx.beginPath();
+                    ctx.roundRect(W / 2 - 120, H - 55, 240, 35, 10);
+                    ctx.fill();
+
+                    ctx.shadowColor = '#00ff00';
+                    ctx.shadowBlur = 10;
+                    ctx.fillStyle = '#00ff00';
+                    ctx.font = 'bold 16px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('按 空格键/回车键 开门', W / 2, H - 30);
+                    ctx.shadowBlur = 0;
+                    ctx.textAlign = 'left';
+                } else if (doorHighlight && !player.hasKey) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                    ctx.beginPath();
+                    ctx.roundRect(W / 2 - 110, H - 55, 220, 35, 10);
+                    ctx.fill();
+
+                    ctx.shadowColor = '#ff0000';
+                    ctx.shadowBlur = 10;
+                    ctx.fillStyle = '#ff6666';
+                    ctx.font = 'bold 16px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('需要钥匙才能开门！', W / 2, H - 30);
+                    ctx.shadowBlur = 0;
+                    ctx.textAlign = 'left';
+                } else {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                    ctx.beginPath();
+                    ctx.roundRect(W / 2 - 60, H - 50, 120, 30, 8);
+                    ctx.fill();
+
+                    ctx.fillStyle = '#aaaaaa';
+                    ctx.font = '14px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('← → ↑ ↓ 移动', W / 2, H - 30);
+                    ctx.textAlign = 'left';
+                }
+            }
+
+            function renderSelectPlanet() {
+                const gradient = ctx.createLinearGradient(0, 0, 0, H);
+                gradient.addColorStop(0, '#0a0a2a');
+                gradient.addColorStop(0.5, '#1a1a3a');
+                gradient.addColorStop(1, '#0f3460');
+                ctx.fillStyle = gradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制星空背景
+                for (let i = 0; i < 100; i++) {
+                    const x = Math.random() * W;
+                    const y = Math.random() * H;
+                    const size = Math.random() * 2;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${Math.random() * 0.8 + 0.2})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制星球，添加动画效果
+                const planets = [
+                    { x: W / 2 - 120, y: H / 2, type: 0, selected: selectionIndex === 0 },
+                    { x: W / 2, y: H / 2, type: 1, selected: selectionIndex === 1 },
+                    { x: W / 2 + 120, y: H / 2, type: 2, selected: selectionIndex === 2 }
+                ];
+
+                planets.forEach((planet, index) => {
+                    const yOffset = planet.selected ? Math.sin(stateTimer / 200) * 5 : 0;
+                    drawPlanet(planet.x, planet.y + yOffset, planet.type, planet.selected);
+                });
+
+                // 绘制星球名称和描述
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '18px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('星球 A', W / 2 - 120, H / 2 + 60);
+                ctx.fillText('星球 B', W / 2, H / 2 + 60);
+                ctx.fillText('星球 C', W / 2 + 120, H / 2 + 60);
+
+                ctx.font = '16px Arial';
+                ctx.fillStyle = '#cccccc';
+                ctx.fillText('未知星球', W / 2 - 120, H / 2 + 85);
+                ctx.fillText('未知星球', W / 2, H / 2 + 85);
+                ctx.fillText('未知星球', W / 2 + 120, H / 2 + 85);
+
+                // 绘制选择提示，添加发光效果
+                ctx.shadowColor = '#4a6fa5';
+                ctx.shadowBlur = 10;
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '20px Arial';
+                ctx.fillText('方向键←→选择星球，按空格/回车确认', W / 2, H - 80);
+                ctx.font = '16px Arial';
+                ctx.fillText('注意：成功后将随机降落在一个星球', W / 2, H - 50);
+                ctx.shadowBlur = 0;
+
+                // 绘制自动选择提示
+                if (stateTimer > 8000) {
+                    ctx.fillStyle = '#ff6666';
+                    ctx.font = '16px Arial';
+                    ctx.fillText('即将自动选择星球...', W / 2, H - 30);
+                }
+
+                // 绘制装饰元素
+                ctx.fillStyle = 'rgba(74, 111, 165, 0.3)';
+                for (let i = 0; i < 5; i++) {
+                    const x = 50 + i * 118;
+                    ctx.beginPath();
+                    ctx.arc(x, 50, 8, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                ctx.textAlign = 'left';
+            }
+
+            function renderPlaying() {
+                const stage = player.totalDistance < CONSTANTS.STAGE1_DISTANCE ? 0 :
+                             player.totalDistance < CONSTANTS.STAGE2_DISTANCE ? 1 : 2;
+
+                // 绘制3D背景
+                if (stage === 0) {
+                    // 近地空间 - 蓝色大气层效果
+                    const gradient = ctx.createLinearGradient(0, 0, 0, H);
+                    gradient.addColorStop(0, '#0a1628');
+                    gradient.addColorStop(0.3, '#1a3a5c');
+                    gradient.addColorStop(0.6, '#2a4a7c');
+                    gradient.addColorStop(1, '#000510');
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(0, 0, W, H);
+
+                    // 大气层光晕
+                    const atmosphereGradient = ctx.createRadialGradient(W / 2, H + 200, 0, W / 2, H + 200, 500);
+                    atmosphereGradient.addColorStop(0, 'rgba(100, 180, 255, 0.3)');
+                    atmosphereGradient.addColorStop(0.5, 'rgba(50, 100, 200, 0.1)');
+                    atmosphereGradient.addColorStop(1, 'transparent');
+                    ctx.fillStyle = atmosphereGradient;
+                    ctx.fillRect(0, 0, W, H);
+
+                    // 绘制3D云层
+                    for (let i = 0; i < 8; i++) {
+                        const cloudX = (i * 150 + stateTimer / 50) % (W + 100) - 50;
+                        const cloudY = 100 + i * 40 + Math.sin(i * 2) * 30;
+                        const cloudGradient = ctx.createRadialGradient(cloudX, cloudY, 0, cloudX, cloudY, 60);
+                        cloudGradient.addColorStop(0, 'rgba(255, 255, 255, 0.4)');
+                        cloudGradient.addColorStop(0.5, 'rgba(200, 220, 255, 0.2)');
+                        cloudGradient.addColorStop(1, 'transparent');
+                        ctx.fillStyle = cloudGradient;
+                        ctx.beginPath();
+                        ctx.ellipse(cloudX, cloudY, 60 + i * 5, 25 + i * 3, 0, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                } else if (stage === 1) {
+                    // 深空 - 地球视角
+                    ctx.fillStyle = '#000510';
+                    ctx.fillRect(0, 0, W, H);
+
+                    // 绘制3D地球
+                    const earthGradient = ctx.createRadialGradient(W / 2 - 50, -150, 0, W / 2, -100, 350);
+                    earthGradient.addColorStop(0, 'rgba(100, 180, 255, 0.6)');
+                    earthGradient.addColorStop(0.3, 'rgba(50, 130, 220, 0.5)');
+                    earthGradient.addColorStop(0.6, 'rgba(30, 80, 180, 0.4)');
+                    earthGradient.addColorStop(1, 'rgba(10, 40, 120, 0.2)');
+                    ctx.fillStyle = earthGradient;
+                    ctx.beginPath();
+                    ctx.arc(W / 2, -100, 350, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 地球大气层光晕
+                    ctx.strokeStyle = 'rgba(100, 180, 255, 0.3)';
+                    ctx.lineWidth = 20;
+                    ctx.beginPath();
+                    ctx.arc(W / 2, -100, 360, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    // 地球陆地细节
+                    ctx.fillStyle = 'rgba(50, 180, 80, 0.3)';
+                    ctx.beginPath();
+                    ctx.ellipse(W / 2 - 80, -120, 80, 50, -0.3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.ellipse(W / 2 + 100, -80, 60, 40, 0.5, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    // 深空星云区域
+                    const gradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W);
+                    gradient.addColorStop(0, '#2a1040');
+                    gradient.addColorStop(0.3, '#1a0a30');
+                    gradient.addColorStop(0.6, '#0a0520');
+                    gradient.addColorStop(1, '#000010');
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(0, 0, W, H);
+
+                    // 绘制3D星云
+                    for (let i = 0; i < 6; i++) {
+                        const nebulaX = W / 2 + Math.sin(stateTimer / 3000 + i * 2) * 200;
+                        const nebulaY = H / 2 + Math.cos(stateTimer / 4000 + i * 1.5) * 150;
+                        const nebulaGradient = ctx.createRadialGradient(nebulaX, nebulaY, 0, nebulaX, nebulaY, 180);
+                        const hue = (200 + i * 30) % 360;
+                        nebulaGradient.addColorStop(0, `hsla(${hue}, 80%, 50%, 0.2)`);
+                        nebulaGradient.addColorStop(0.5, `hsla(${hue + 20}, 60%, 30%, 0.1)`);
+                        nebulaGradient.addColorStop(1, 'transparent');
+                        ctx.fillStyle = nebulaGradient;
+                        ctx.beginPath();
+                        ctx.arc(nebulaX, nebulaY, 180, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+
+                // 绘制3D星空
+                stars.forEach(star => {
+                    star.y += star.speed * (star.layer + 1);
+                    if (star.y > H) {
+                        star.y = 0;
+                        star.x = Math.random() * W;
+                    }
+                    const alpha = Math.sin(Date.now() / 1000 + star.layer) * 0.3 + 0.7;
+                    const brightness = 200 + Math.random() * 55;
+                    ctx.fillStyle = `rgba(${brightness}, ${brightness}, ${brightness}, ${alpha})`;
+                    ctx.beginPath();
+                    ctx.arc(star.x, star.y, star.size * 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 星芒效果
+                    if (star.size > 2) {
+                        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.3})`;
+                        ctx.lineWidth = 0.5;
+                        ctx.beginPath();
+                        ctx.moveTo(star.x - star.size * 3, star.y);
+                        ctx.lineTo(star.x + star.size * 3, star.y);
+                        ctx.moveTo(star.x, star.y - star.size * 3);
+                        ctx.lineTo(star.x, star.y + star.size * 3);
+                        ctx.stroke();
+                    }
+                });
+
+                // 绘制3D障碍物
+                obstacles.forEach(obs => {
+                    if (obs.type === 'meteor') {
+                        // 陨石3D渐变
+                        const meteorGradient = ctx.createRadialGradient(
+                            obs.x + obs.width * 0.3, obs.y + obs.height * 0.3, 0,
+                            obs.x + obs.width / 2, obs.y + obs.height / 2, obs.width / 2
+                        );
+                        meteorGradient.addColorStop(0, '#cc8855');
+                        meteorGradient.addColorStop(0.4, '#aa5533');
+                        meteorGradient.addColorStop(0.7, '#773322');
+                        meteorGradient.addColorStop(1, '#442211');
+                        ctx.fillStyle = meteorGradient;
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width / 2, obs.y + obs.height / 2, obs.width / 2, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // 陨石阴影
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width / 2 + 3, obs.y + obs.height / 2 + 3, obs.width / 2, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // 陨石纹理
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width * 0.35, obs.y + obs.height * 0.35, obs.width * 0.15, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height * 0.5, obs.width * 0.1, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // 陨石高光
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width * 0.3, obs.y + obs.height * 0.3, obs.width * 0.12, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // 陨石发光效果
+                        ctx.strokeStyle = 'rgba(255, 100, 50, 0.4)';
+                        ctx.lineWidth = 3;
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width / 2, obs.y + obs.height / 2, obs.width / 2 + 5, 0, Math.PI * 2);
+                        ctx.stroke();
+                    } else {
+                        // 卫星3D效果
+                        const satGradient = ctx.createLinearGradient(obs.x, obs.y, obs.x + obs.width, obs.y + obs.height);
+                        satGradient.addColorStop(0, '#aaaaaa');
+                        satGradient.addColorStop(0.5, '#888888');
+                        satGradient.addColorStop(1, '#666666');
+                        ctx.fillStyle = satGradient;
+                        ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+
+                        // 卫星阴影
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                        ctx.fillRect(obs.x + 3, obs.y + 3, obs.width, obs.height);
+
+                        // 卫星天线
+                        ctx.strokeStyle = '#666666';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(obs.x + obs.width / 2, obs.y);
+                        ctx.lineTo(obs.x + obs.width / 2, obs.y - 10);
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.arc(obs.x + obs.width / 2, obs.y - 15, 8, 0, Math.PI * 2);
+                        ctx.stroke();
+
+                        // 卫星太阳能板
+                        ctx.fillStyle = '#334466';
+                        ctx.fillRect(obs.x - 8, obs.y + 5, 8, 15);
+                        ctx.fillRect(obs.x + obs.width, obs.y + 5, 8, 15);
+                        ctx.strokeStyle = '#445577';
+                        ctx.lineWidth = 1;
+                        ctx.strokeRect(obs.x - 8, obs.y + 5, 8, 15);
+                        ctx.strokeRect(obs.x + obs.width, obs.y + 5, 8, 15);
+
+                        // 卫星指示灯闪烁
+                        if (Math.floor(Date.now() / 500) % 2 === 0) {
+                            ctx.fillStyle = '#00ff00';
+                            ctx.beginPath();
+                            ctx.arc(obs.x + obs.width / 2, obs.y + obs.height / 2, 3, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    }
+                });
+
+                // 绘制粒子效果
+                particles.forEach(p => {
+                    p.y += p.speed;
+                    p.x += p.dx;
+                    p.life--;
+                    if (p.life > 0) {
+                        const alpha = p.life / 10;
+                        ctx.fillStyle = `rgba(${p.color.split(',')[0]}, ${p.color.split(',')[1]}, ${p.color.split(',')[2]}, ${alpha})`;
+                        ctx.fillRect(p.x, p.y, p.size, p.size);
+                    }
+                });
+
+                // 飞船引擎粒子效果
+                if (gameState === GameState.PLAYING) {
+                    particles.push({
+                        x: player.x + 16,
+                        y: player.y + 32,
+                        dx: (Math.random() - 0.5) * 2,
+                        speed: 5 + Math.random() * 3,
+                        size: 2 + Math.random() * 2,
+                        color: '255, 102, 0',
+                        life: 10
+                    });
+                }
+
+                if (shakeTimer > 0) {
+                    ctx.save();
+                    const offsetX = (Math.random() - 0.5) * shakeIntensity;
+                    const offsetY = (Math.random() - 0.5) * shakeIntensity;
+                    ctx.translate(offsetX, offsetY);
+                }
+
+                // 绘制飞船，添加动画效果
+                const shipY = player.y + Math.sin(stateTimer / 100) * 1;
+                drawSpaceship(player.x, shipY, player.invincible);
+
+                if (shakeTimer > 0) {
+                    ctx.restore();
+                }
+
+                // 绘制UI元素，添加发光效果
+                ctx.shadowColor = '#ffffff';
+                ctx.shadowBlur = 5;
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '16px Arial';
+                ctx.fillText(`阶段: ${stage === 0 ? '大气层' : stage === 1 ? '近地球轨道' : '深空'}`, 20, 30);
+                ctx.fillText(`距离: ${player.totalDistance}/${CONSTANTS.TOTAL_DISTANCE}`, 20, 55);
+                ctx.shadowBlur = 0;
+
+                // 绘制生命条
+                ctx.fillStyle = '#333333';
+                ctx.fillRect(W - 100, 20, 80, 20);
+                ctx.fillStyle = '#ff6666';
+                ctx.fillRect(W - 98, 22, (player.lives / CONSTANTS.INITIAL_LIVES) * 76, 16);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '14px Arial';
+                ctx.fillText(`生命`, W - 100, 40);
+
+                // 绘制操作提示
+                ctx.fillStyle = '#cccccc';
+                ctx.font = '14px Arial';
+                ctx.fillText('← → ↑ ↓ 移动，躲避红色陨石和卫星残骸', W / 2 - 140, H - 20);
+
+                // 绘制星球图标
+                drawPlanet(60, 60, 0, false);
+                drawPlanet(140, 60, 1, false);
+                drawPlanet(220, 60, 2, false);
+
+                // 绘制星球名称
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '12px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('宜居星', 60, 100);
+                ctx.fillText('赛博星', 140, 100);
+                ctx.fillText('荒星', 220, 100);
+                ctx.textAlign = 'left';
+            }
+
+            function renderPlayingSnake() {
+                // 绘制3D深空背景
+                const bgGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W * 0.8);
+                bgGradient.addColorStop(0, '#1a1a3e');
+                bgGradient.addColorStop(0.4, '#0f1a2e');
+                bgGradient.addColorStop(0.7, '#0a1525');
+                bgGradient.addColorStop(1, '#050a15');
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制动态星云
+                for (let i = 0; i < 6; i++) {
+                    const nebulaX = W / 2 + Math.sin(stateTimer / 4000 + i * 1.5) * 200;
+                    const nebulaY = H / 2 + Math.cos(stateTimer / 5000 + i * 1.2) * 150;
+                    const nebulaGradient = ctx.createRadialGradient(nebulaX, nebulaY, 0, nebulaX, nebulaY, 150);
+                    const hue = (stateTimer / 40 + i * 50) % 360;
+                    nebulaGradient.addColorStop(0, `hsla(${hue}, 70%, 50%, 0.2)`);
+                    nebulaGradient.addColorStop(0.5, `hsla(${hue + 20}, 60%, 35%, 0.1)`);
+                    nebulaGradient.addColorStop(1, 'transparent');
+                    ctx.fillStyle = nebulaGradient;
+                    ctx.beginPath();
+                    ctx.arc(nebulaX, nebulaY, 150, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D网格背景
+                ctx.strokeStyle = 'rgba(100, 150, 255, 0.15)';
+                ctx.lineWidth = 1;
+                for (let i = 0; i < W; i += 30) {
+                    ctx.beginPath();
+                    ctx.moveTo(i, 0);
+                    ctx.lineTo(i, H);
+                    ctx.stroke();
+                }
+                for (let i = 0; i < H; i += 30) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, i);
+                    ctx.lineTo(W, i);
+                    ctx.stroke();
+                }
+
+                // 绘制3D蛇
+                if (snake.segments.length > 0) {
+                    // 绘制蛇身
+                    for (let i = 1; i < snake.segments.length; i++) {
+                        const segment = snake.segments[i];
+                        const segmentGradient = ctx.createRadialGradient(
+                            segment.x + 9, segment.y + 9, 0,
+                            segment.x + 9, segment.y + 9, 12
+                        );
+                        segmentGradient.addColorStop(0, '#66BB6A');
+                        segmentGradient.addColorStop(0.7, '#4CAF50');
+                        segmentGradient.addColorStop(1, '#388E3C');
+                        ctx.fillStyle = segmentGradient;
+                        ctx.beginPath();
+                        ctx.roundRect(segment.x, segment.y, 18, 18, 4);
+                        ctx.fill();
+                        ctx.strokeStyle = '#2E7D32';
+                        ctx.lineWidth = 1;
+                        ctx.stroke();
+                    }
+                    // 绘制蛇头
+                    const head = snake.segments[0];
+                    const headGradient = ctx.createRadialGradient(head.x + 5, head.y + 5, 0, head.x + 9, head.y + 9, 12);
+                    headGradient.addColorStop(0, '#A5D6A7');
+                    headGradient.addColorStop(0.7, '#81C784');
+                    headGradient.addColorStop(1, '#66BB6A');
+                    ctx.fillStyle = headGradient;
+                    ctx.beginPath();
+                    ctx.roundRect(head.x, head.y, 18, 18, 4);
+                    ctx.fill();
+                    ctx.strokeStyle = '#388E3C';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // 绘制蛇眼
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.beginPath();
+                    ctx.arc(head.x + 6, head.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head.x + 12, head.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#000000';
+                    ctx.beginPath();
+                    ctx.arc(head.x + 6, head.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head.x + 12, head.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 绘制蛇信
+                    ctx.strokeStyle = '#FF0000';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(head.x + 9, head.y + 15);
+                    ctx.lineTo(head.x + 9, head.y + 20);
+                    ctx.stroke();
+                }
+
+                // 绘制第二只3D蛇
+                if (snake2.segments.length > 0) {
+                    // 绘制蛇身
+                    for (let i = 1; i < snake2.segments.length; i++) {
+                        const segment = snake2.segments[i];
+                        const segmentGradient = ctx.createRadialGradient(
+                            segment.x + 9, segment.y + 9, 0,
+                            segment.x + 9, segment.y + 9, 12
+                        );
+                        segmentGradient.addColorStop(0, '#FF8A65');
+                        segmentGradient.addColorStop(0.7, '#FF5722');
+                        segmentGradient.addColorStop(1, '#E64A19');
+                        ctx.fillStyle = segmentGradient;
+                        ctx.beginPath();
+                        ctx.roundRect(segment.x, segment.y, 18, 18, 4);
+                        ctx.fill();
+                        ctx.strokeStyle = '#BF360C';
+                        ctx.lineWidth = 1;
+                        ctx.stroke();
+                    }
+                    // 绘制蛇头
+                    const head2 = snake2.segments[0];
+                    const head2Gradient = ctx.createRadialGradient(head2.x + 5, head2.y + 5, 0, head2.x + 9, head2.y + 9, 12);
+                    head2Gradient.addColorStop(0, '#FFAB91');
+                    head2Gradient.addColorStop(0.7, '#FF8A65');
+                    head2Gradient.addColorStop(1, '#FF7043');
+                    ctx.fillStyle = head2Gradient;
+                    ctx.beginPath();
+                    ctx.roundRect(head2.x, head2.y, 18, 18, 4);
+                    ctx.fill();
+                    ctx.strokeStyle = '#E64A19';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // 绘制蛇眼
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.beginPath();
+                    ctx.arc(head2.x + 6, head2.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head2.x + 12, head2.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#000000';
+                    ctx.beginPath();
+                    ctx.arc(head2.x + 6, head2.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head2.x + 12, head2.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 绘制蛇信
+                    ctx.strokeStyle = '#FF0000';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(head2.x + 9, head2.y + 15);
+                    ctx.lineTo(head2.x + 9, head2.y + 20);
+                    ctx.stroke();
+                }
+
+                // 绘制第三只3D蛇（随机移动，紫色）
+                if (snake3.segments.length > 0) {
+                    // 绘制蛇身
+                    for (let i = 1; i < snake3.segments.length; i++) {
+                        const segment = snake3.segments[i];
+                        const segmentGradient = ctx.createRadialGradient(
+                            segment.x + 9, segment.y + 9, 0,
+                            segment.x + 9, segment.y + 9, 12
+                        );
+                        segmentGradient.addColorStop(0, '#CE93D8');
+                        segmentGradient.addColorStop(0.7, '#9C27B0');
+                        segmentGradient.addColorStop(1, '#7B1FA2');
+                        ctx.fillStyle = segmentGradient;
+                        ctx.beginPath();
+                        ctx.roundRect(segment.x, segment.y, 18, 18, 4);
+                        ctx.fill();
+                        ctx.strokeStyle = '#4A148C';
+                        ctx.lineWidth = 1;
+                        ctx.stroke();
+                    }
+                    // 绘制蛇头
+                    const head3 = snake3.segments[0];
+                    const head3Gradient = ctx.createRadialGradient(head3.x + 5, head3.y + 5, 0, head3.x + 9, head3.y + 9, 12);
+                    head3Gradient.addColorStop(0, '#E1BEE7');
+                    head3Gradient.addColorStop(0.7, '#CE93D8');
+                    head3Gradient.addColorStop(1, '#BA68C8');
+                    ctx.fillStyle = head3Gradient;
+                    ctx.beginPath();
+                    ctx.roundRect(head3.x, head3.y, 18, 18, 4);
+                    ctx.fill();
+                    ctx.strokeStyle = '#7B1FA2';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // 绘制蛇眼
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.beginPath();
+                    ctx.arc(head3.x + 6, head3.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head3.x + 12, head3.y + 6, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#000000';
+                    ctx.beginPath();
+                    ctx.arc(head3.x + 6, head3.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(head3.x + 12, head3.y + 6, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 绘制蛇信
+                    ctx.strokeStyle = '#FF0000';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(head3.x + 9, head3.y + 15);
+                    ctx.lineTo(head3.x + 9, head3.y + 20);
+                    ctx.stroke();
+                }
+
+                // 绘制3D写实传统宇宙飞船
+                ctx.save();
+                const shipCenterX = player.x + 16;
+                const shipCenterY = player.y + 16;
+
+                if (player.invincible) {
+                    // 绘制金色防护罩
+                    ctx.beginPath();
+                    ctx.arc(shipCenterX, shipCenterY, 30, 0, Math.PI * 2);
+                    const shieldGradient = ctx.createRadialGradient(shipCenterX, shipCenterY, 0, shipCenterX, shipCenterY, 30);
+                    shieldGradient.addColorStop(0, 'rgba(255, 215, 0, 0.9)');
+                    shieldGradient.addColorStop(0.5, 'rgba(255, 215, 0, 0.5)');
+                    shieldGradient.addColorStop(1, 'rgba(255, 215, 0, 0.1)');
+                    ctx.fillStyle = shieldGradient;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 215, 0, 0.8)';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+
+                // 飞船阴影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.beginPath();
+                ctx.ellipse(shipCenterX + 3, shipCenterY + 20, 14, 6, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 飞船主体（椭圆形机身）
+                const bodyGradient = ctx.createRadialGradient(shipCenterX - 5, shipCenterY - 8, 0, shipCenterX, shipCenterY, 20);
+                bodyGradient.addColorStop(0, '#E8E8E8');
+                bodyGradient.addColorStop(0.3, '#C0C0C0');
+                bodyGradient.addColorStop(0.7, '#808080');
+                bodyGradient.addColorStop(1, '#505050');
+                ctx.fillStyle = bodyGradient;
+                ctx.beginPath();
+                ctx.ellipse(shipCenterX, shipCenterY, 12, 18, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#404040';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // 飞船头部（圆顶驾驶舱）
+                const cockpitGradient = ctx.createRadialGradient(shipCenterX - 3, shipCenterY - 8, 0, shipCenterX, shipCenterY - 6, 8);
+                cockpitGradient.addColorStop(0, '#87CEEB');
+                cockpitGradient.addColorStop(0.5, '#4169E1');
+                cockpitGradient.addColorStop(1, '#1E3A5F');
+                ctx.fillStyle = cockpitGradient;
+                ctx.beginPath();
+                ctx.ellipse(shipCenterX, shipCenterY - 8, 6, 8, 0, Math.PI, 0);
+                ctx.fill();
+                ctx.strokeStyle = '#2F4F4F';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // 驾驶舱反光
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+                ctx.beginPath();
+                ctx.ellipse(shipCenterX - 2, shipCenterY - 10, 2, 3, -0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 左侧机翼
+                ctx.fillStyle = '#606060';
+                ctx.beginPath();
+                ctx.moveTo(shipCenterX - 10, shipCenterY + 5);
+                ctx.lineTo(shipCenterX - 25, shipCenterY + 15);
+                ctx.lineTo(shipCenterX - 25, shipCenterY + 20);
+                ctx.lineTo(shipCenterX - 10, shipCenterY + 15);
+                ctx.closePath();
+                ctx.fill();
+                ctx.strokeStyle = '#404040';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // 右侧机翼
+                ctx.fillStyle = '#606060';
+                ctx.beginPath();
+                ctx.moveTo(shipCenterX + 10, shipCenterY + 5);
+                ctx.lineTo(shipCenterX + 25, shipCenterY + 15);
+                ctx.lineTo(shipCenterX + 25, shipCenterY + 20);
+                ctx.lineTo(shipCenterX + 10, shipCenterY + 15);
+                ctx.closePath();
+                ctx.fill();
+                ctx.strokeStyle = '#404040';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // 机翼高光
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                ctx.beginPath();
+                ctx.moveTo(shipCenterX - 12, shipCenterY + 6);
+                ctx.lineTo(shipCenterX - 22, shipCenterY + 12);
+                ctx.lineTo(shipCenterX - 22, shipCenterY + 14);
+                ctx.lineTo(shipCenterX - 12, shipCenterY + 10);
+                ctx.closePath();
+                ctx.fill();
+
+                // 尾部引擎
+                const engineGradient = ctx.createRadialGradient(shipCenterX, shipCenterY + 16, 0, shipCenterX, shipCenterY + 18, 6);
+                engineGradient.addColorStop(0, '#FF6600');
+                engineGradient.addColorStop(0.5, '#FF3300');
+                engineGradient.addColorStop(1, '#990000');
+                ctx.fillStyle = engineGradient;
+                ctx.beginPath();
+                ctx.ellipse(shipCenterX, shipCenterY + 18, 5, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 引擎火焰（动画效果）
+                if (Math.floor(stateTimer / 50) % 2 === 0) {
+                    ctx.fillStyle = '#FFFF00';
+                    ctx.beginPath();
+                    ctx.ellipse(shipCenterX, shipCenterY + 22, 3, 5, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#FF6600';
+                    ctx.beginPath();
+                    ctx.ellipse(shipCenterX, shipCenterY + 25, 2, 4, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 飞船装饰条纹
+                ctx.strokeStyle = '#4169E1';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(shipCenterX - 8, shipCenterY + 2);
+                ctx.lineTo(shipCenterX - 8, shipCenterY + 12);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(shipCenterX + 8, shipCenterY + 2);
+                ctx.lineTo(shipCenterX + 8, shipCenterY + 12);
+                ctx.stroke();
+
+                ctx.restore();
+
+                // 绘制3D时间UI
+                const timeLeft = Math.max(0, Math.floor((CONSTANTS.SNAKE_EVENT_DURATION - stateTimer) / 1000));
+
+                // 时间背景
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.beginPath();
+                ctx.roundRect(15, 10, 120, 40, 10);
+                ctx.fill();
+
+                // 时间文字
+                if (timeLeft <= 5) {
+                    ctx.shadowColor = '#ff0000';
+                    ctx.shadowBlur = 10;
+                    ctx.fillStyle = '#ff4444';
+                } else if (timeLeft <= 10) {
+                    ctx.fillStyle = '#ffaa00';
+                } else {
+                    ctx.fillStyle = '#ffffff';
+                }
+                ctx.font = 'bold 20px Arial';
+                ctx.textAlign = 'left';
+                ctx.fillText(`时间: ${timeLeft}s`, 25, 38);
+                ctx.shadowBlur = 0;
+
+                // 绘制无敌状态
+                if (player.invincible) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                    ctx.beginPath();
+                    ctx.roundRect(15, 55, 100, 30, 8);
+                    ctx.fill();
+                    ctx.fillStyle = '#ffd700';
+                    ctx.font = 'bold 14px Arial';
+                    ctx.shadowColor = '#ffd700';
+                    ctx.shadowBlur = 8;
+                    ctx.fillText('无敌状态', 25, 75);
+                    ctx.shadowBlur = 0;
+                } else if (player.invincibilityCooldown > 0) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                    ctx.beginPath();
+                    ctx.roundRect(15, 55, 100, 30, 8);
+                    ctx.fill();
+                    ctx.fillStyle = '#ff6b6b';
+                    ctx.font = '14px Arial';
+                    ctx.fillText('无敌冷却中', 25, 75);
+                }
+            }
+
+            function renderPlayingClick() {
+                // 绘制3D深空背景
+                const bgGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W * 0.8);
+                bgGradient.addColorStop(0, '#1a1a3e');
+                bgGradient.addColorStop(0.4, '#0f1a2e');
+                bgGradient.addColorStop(0.7, '#0a1525');
+                bgGradient.addColorStop(1, '#050a15');
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制动态星云
+                for (let i = 0; i < 8; i++) {
+                    const nebulaX = W / 2 + Math.sin(stateTimer / 5000 + i * 1.2) * W * 0.4;
+                    const nebulaY = H / 2 + Math.cos(stateTimer / 6000 + i * 1.5) * H * 0.3;
+                    const nebulaSize = 180 + i * 25;
+                    const nebulaGradient = ctx.createRadialGradient(nebulaX, nebulaY, 0, nebulaX, nebulaY, nebulaSize);
+                    const hue = (stateTimer / 30 + i * 40) % 360;
+                    nebulaGradient.addColorStop(0, `hsla(${hue}, 70%, 50%, 0.2)`);
+                    nebulaGradient.addColorStop(0.5, `hsla(${hue + 20}, 60%, 35%, 0.1)`);
+                    nebulaGradient.addColorStop(1, 'transparent');
+                    ctx.fillStyle = nebulaGradient;
+                    ctx.beginPath();
+                    ctx.arc(nebulaX, nebulaY, nebulaSize, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D星光
+                for (let i = 0; i < 80; i++) {
+                    const x = (Math.sin(i * 234.567 + stateTimer / 2000) * 0.5 + 0.5) * W;
+                    const y = (Math.cos(i * 891.234 + stateTimer / 2500) * 0.5 + 0.5) * H;
+                    const size = 1 + Math.random() * 3;
+                    const alpha = 0.4 + Math.random() * 0.6;
+                    const brightness = Math.floor(200 + Math.random() * 55);
+                    ctx.fillStyle = `rgba(${brightness}, ${brightness}, ${brightness}, ${alpha})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 星芒效果
+                    if (size > 2) {
+                        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.3})`;
+                        ctx.lineWidth = 0.5;
+                        ctx.beginPath();
+                        ctx.moveTo(x - size * 2, y);
+                        ctx.lineTo(x + size * 2, y);
+                        ctx.moveTo(x, y - size * 2);
+                        ctx.lineTo(x, y + size * 2);
+                        ctx.stroke();
+                    }
+                }
+
+                // 绘制当前3D陨石
+                if (clickEvent.activeMeteor) {
+                    const meteor = clickEvent.activeMeteor;
+                    ctx.save();
+                    ctx.translate(meteor.x + meteor.size / 2, meteor.y + meteor.size / 2);
+                    ctx.rotate(meteor.rotation);
+
+                    // 陨石阴影
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                    ctx.beginPath();
+                    ctx.arc(4, 4, meteor.size / 2, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 绘制3D写实陨石
+                    const meteorGradient = ctx.createRadialGradient(
+                        -meteor.size / 4, -meteor.size / 4, 0,
+                        0, 0, meteor.size / 2
+                    );
+                    meteorGradient.addColorStop(0, '#a08060');
+                    meteorGradient.addColorStop(0.3, '#8B7355');
+                    meteorGradient.addColorStop(0.5, '#6B5344');
+                    meteorGradient.addColorStop(0.8, '#4A3728');
+                    meteorGradient.addColorStop(1, '#2D2118');
+
+                    // 绘制陨石主体
+                    ctx.beginPath();
+                    ctx.arc(0, 0, meteor.size / 2, 0, Math.PI * 2);
+                    ctx.fillStyle = meteorGradient;
+                    ctx.fill();
+
+                    // 绘制陨石纹理（陨石坑）
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                    ctx.beginPath();
+                    ctx.arc(-meteor.size / 6, -meteor.size / 6, meteor.size / 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(meteor.size / 5, meteor.size / 6, meteor.size / 6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(-meteor.size / 8, meteor.size / 4, meteor.size / 8, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 绘制高光
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+                    ctx.beginPath();
+                    ctx.arc(-meteor.size / 4, -meteor.size / 4, meteor.size / 5, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 陨石边缘
+                    ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, meteor.size / 2, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    ctx.restore();
+
+                    // 绘制3D倒计时条
+                    const timeLeft = Math.max(0, (CONSTANTS.CLICK_EVENT_DURATION - (stateTimer - clickEvent.meteorTimer)) / CONSTANTS.CLICK_EVENT_DURATION);
+
+                    // 倒计时条背景
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                    ctx.beginPath();
+                    ctx.roundRect(meteor.x - 5, meteor.y + meteor.size + 8, meteor.size + 10, 12, 6);
+                    ctx.fill();
+
+                    // 倒计时条
+                    const barColor = timeLeft > 0.3 ? '#4CAF50' : timeLeft > 0.1 ? '#FFC107' : '#F44336';
+                    ctx.fillStyle = barColor;
+                    ctx.beginPath();
+                    ctx.roundRect(meteor.x, meteor.y + meteor.size + 10, meteor.size * timeLeft, 8, 4);
+                    ctx.fill();
+
+                    // 倒计时条高光
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                    ctx.beginPath();
+                    ctx.roundRect(meteor.x, meteor.y + meteor.size + 10, meteor.size * timeLeft, 3, 4);
+                    ctx.fill();
+                }
+
+                // 绘制3D UI信息
+                // 背景面板
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.beginPath();
+                ctx.roundRect(15, 10, 180, 90, 12);
+                ctx.fill();
+
+                // 文字
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 18px Arial';
+                ctx.textAlign = 'left';
+                ctx.fillText(`已生成: ${clickEvent.spawnedCount}/${CONSTANTS.CLICK_EVENT_TOTAL}`, 25, 38);
+
+                ctx.fillStyle = '#4CAF50';
+                ctx.fillText(`成功: ${clickEvent.successfulClicks}`, 25, 65);
+
+                ctx.fillStyle = clickEvent.missedClicks < 3 ? '#ffaa00' : '#ff4444';
+                ctx.fillText(`剩余: ${3 - clickEvent.missedClicks}`, 25, 90);
+
+                // 绘制提示
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 100, H - 60, 200, 40, 10);
+                ctx.fill();
+
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                ctx.font = 'bold 16px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('点击陨石进行销毁！', W / 2, H - 35);
+                ctx.textAlign = 'left';
+            }
+
+            function renderSuccess() {
+                const planet = player.planet;
+                let planetColor1, planetColor2, title, planetName;
+
+                switch (planet) {
+                    case 0:
+                        planetColor1 = '#50C878';
+                        planetColor2 = '#228B22';
+                        title = '星球 A';
+                        planetName = '绿野星球';
+                        break;
+                    case 1:
+                        planetColor1 = '#4169E1';
+                        planetColor2 = '#1E90FF';
+                        title = '星球 B';
+                        planetName = '碧波星球';
+                        break;
+                    case 2:
+                        planetColor1 = '#FFD700';
+                        planetColor2 = '#FFA500';
+                        title = '星球 C';
+                        planetName = '金沙星球';
+                        break;
+                }
+
+                // 绘制3D渐变背景
+                const bgGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W);
+                bgGradient.addColorStop(0, planetColor1 + '40');
+                bgGradient.addColorStop(0.5, planetColor2 + '20');
+                bgGradient.addColorStop(1, '#050a15');
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制3D星球
+                const planetX = W / 2;
+                const planetY = H / 3;
+                const planetRadius = 100;
+
+                // 星球阴影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                ctx.beginPath();
+                ctx.arc(planetX + 10, planetY + 10, planetRadius, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 星球主体
+                const planetGradient = ctx.createRadialGradient(planetX - 30, planetY - 30, 0, planetX, planetY, planetRadius);
+                planetGradient.addColorStop(0, planetColor1);
+                planetGradient.addColorStop(0.7, planetColor2);
+                planetGradient.addColorStop(1, planetColor2 + '80');
+                ctx.fillStyle = planetGradient;
+                ctx.beginPath();
+                ctx.arc(planetX, planetY, planetRadius, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 星球光晕
+                ctx.strokeStyle = planetColor1 + '60';
+                ctx.lineWidth = 15;
+                ctx.beginPath();
+                ctx.arc(planetX, planetY, planetRadius + 10, 0, Math.PI * 2);
+                ctx.stroke();
+
+                // 绘制星球纹理
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+                ctx.beginPath();
+                ctx.ellipse(planetX - 20, planetY - 20, 40, 25, -0.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(planetX + 30, planetY + 30, 30, 20, 0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 绘制动态星光背景
+                for (let i = 0; i < 60; i++) {
+                    const x = (Math.sin(i * 234.567 + stateTimer / 2000) * 0.5 + 0.5) * W;
+                    const y = (Math.cos(i * 891.234 + stateTimer / 2500) * 0.5 + 0.5) * H;
+                    const size = 1 + Math.random() * 2;
+                    const alpha = 0.3 + Math.random() * 0.5;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D对话框
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 280, H / 2 + 50, 560, 180, 20);
+                ctx.fill();
+
+                // 对话框边框
+                const dialogGradient = ctx.createLinearGradient(W / 2 - 280, 0, W / 2 + 280, 0);
+                dialogGradient.addColorStop(0, planetColor1);
+                dialogGradient.addColorStop(0.5, planetColor2);
+                dialogGradient.addColorStop(1, planetColor1);
+                ctx.strokeStyle = dialogGradient;
+                ctx.lineWidth = 4;
+                ctx.stroke();
+
+                // 对话框内边框高光
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 275, H / 2 + 55, 550, 170, 16);
+                ctx.stroke();
+
+                // 绘制标题文字，添加发光效果
+                ctx.shadowColor = planetColor1;
+                ctx.shadowBlur = 25;
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 42px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(title, W / 2, H / 2 + 90);
+
+                ctx.font = '24px Arial';
+                ctx.fillText('恭喜你，逃出了内卷的循环', W / 2, H / 2 + 125);
+                ctx.fillText('找到了属于自己的精神栖息地', W / 2, H / 2 + 155);
+                ctx.shadowBlur = 0;
+
+                ctx.font = '18px Arial';
+                ctx.fillStyle = planetColor1;
+                ctx.fillText(`你降落在 ${planetName}，开始新的生活`, W / 2, H / 2 + 185);
+
+                // 绘制3D打工人
+                const workerY = H / 2 + 260 + Math.sin(stateTimer / 200) * 5;
+                drawWorker(W / 2 - 20, workerY, 0);
+
+                // 绘制乐器，添加发光效果
+                ctx.fillStyle = '#ffd700';
+                ctx.font = 'bold 16px Arial';
+                ctx.shadowColor = '#ffd700';
+                ctx.shadowBlur = 10;
+                const instrument = planet === 0 ? '吉他' : planet === 1 ? '钢琴' : '二胡';
+                ctx.fillText(`拿着${instrument}`, W / 2 + 40, H / 2 + 280);
+                ctx.shadowBlur = 0;
+
+                // 绘制音符动画
+                if (Math.floor(stateTimer / 100) % 2 === 0) {
+                    ctx.fillStyle = 'rgba(255, 215, 0, 0.9)';
+                    ctx.beginPath();
+                    ctx.arc(W / 2 + 80, H / 2 + 260, 8, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(W / 2 + 100, H / 2 + 250, 6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(W / 2 + 120, H / 2 + 255, 7, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D再来一次按钮
+                if (stateTimer > 4000) {
+                    const buttonWidth = 160;
+                    const buttonHeight = 50;
+                    const buttonX = W / 2 - buttonWidth / 2;
+                    const buttonY = H - 80;
+
+                    // 按钮阴影
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                    ctx.beginPath();
+                    ctx.roundRect(buttonX + 3, buttonY + 3, buttonWidth, buttonHeight, 12);
+                    ctx.fill();
+
+                    // 按钮主体
+                    const buttonGradient = ctx.createLinearGradient(buttonX, buttonY, buttonX, buttonY + buttonHeight);
+                    buttonGradient.addColorStop(0, '#50C878');
+                    buttonGradient.addColorStop(0.5, '#228B22');
+                    buttonGradient.addColorStop(1, '#006400');
+                    ctx.fillStyle = buttonGradient;
+                    ctx.beginPath();
+                    ctx.roundRect(buttonX, buttonY, buttonWidth, buttonHeight, 12);
+                    ctx.fill();
+
+                    // 按钮边框
+                    ctx.strokeStyle = '#70C878';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+
+                    // 按钮高光
+                    if (Math.floor(stateTimer / 500) % 2 === 0) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                        ctx.beginPath();
+                        ctx.roundRect(buttonX + 5, buttonY + 5, buttonWidth - 10, buttonHeight / 2 - 5, 8);
+                        ctx.fill();
+                    }
+
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = 'bold 18px Arial';
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+                    ctx.shadowBlur = 4;
+                    ctx.fillText('再来一次', W / 2, buttonY + 33);
+                    ctx.shadowBlur = 0;
+                }
+
+                ctx.textAlign = 'left';
+            }
+
+            function renderFail() {
+                // 绘制3D深空背景
+                const bgGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W);
+                bgGradient.addColorStop(0, '#2a1a1a');
+                bgGradient.addColorStop(0.5, '#1a0a0a');
+                bgGradient.addColorStop(1, '#050505');
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, W, H);
+
+                // 绘制红色星云
+                for (let i = 0; i < 5; i++) {
+                    const nebulaX = W / 2 + Math.sin(stateTimer / 3000 + i * 2) * 200;
+                    const nebulaY = H / 2 + Math.cos(stateTimer / 4000 + i * 1.5) * 150;
+                    const nebulaGradient = ctx.createRadialGradient(nebulaX, nebulaY, 0, nebulaX, nebulaY, 150);
+                    nebulaGradient.addColorStop(0, 'rgba(139, 0, 0, 0.2)');
+                    nebulaGradient.addColorStop(0.5, 'rgba(100, 0, 0, 0.1)');
+                    nebulaGradient.addColorStop(1, 'transparent');
+                    ctx.fillStyle = nebulaGradient;
+                    ctx.beginPath();
+                    ctx.arc(nebulaX, nebulaY, 150, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制背景装饰元素
+                for (let i = 0; i < 40; i++) {
+                    const x = Math.random() * W;
+                    const y = Math.random() * H;
+                    const size = Math.random() * 2;
+                    ctx.fillStyle = `rgba(255, 102, 102, ${Math.random() * 0.3 + 0.1})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 绘制3D对话框
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 280, H / 2 - 80, 560, 160, 20);
+                ctx.fill();
+
+                // 对话框边框
+                ctx.strokeStyle = '#ff4444';
+                ctx.lineWidth = 4;
+                ctx.stroke();
+
+                // 对话框内边框高光
+                ctx.strokeStyle = 'rgba(255, 100, 100, 0.2)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 275, H / 2 - 75, 550, 150, 16);
+                ctx.stroke();
+
+                // 绘制失败标题，添加发光效果
+                ctx.shadowColor = '#ff4444';
+                ctx.shadowBlur = 25;
+                ctx.fillStyle = '#ff6666';
+                ctx.font = 'bold 48px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('任务失败', W / 2, H / 2 - 30);
+                ctx.shadowBlur = 0;
+
+                // 绘制失败信息
+                const msg1 = failReason === 'satellite' ?
+                    '卫星的引力，把你拉回了地面。再试一次，逃离这无尽的循环。' :
+                    '别放弃，你的乌托邦还在等你。';
+                ctx.fillStyle = '#cccccc';
+                ctx.font = '20px Arial';
+                ctx.fillText(msg1, W / 2, H / 2 + 15, 500);
+
+                // 绘制3D再试一次按钮
+                if (stateTimer > 3000) {
+                    const buttonWidth = 160;
+                    const buttonHeight = 50;
+                    const buttonX = W / 2 - buttonWidth / 2;
+                    const buttonY = H - 80;
+
+                    // 按钮阴影
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                    ctx.beginPath();
+                    ctx.roundRect(buttonX + 3, buttonY + 3, buttonWidth, buttonHeight, 12);
+                    ctx.fill();
+
+                    // 按钮主体
+                    const buttonGradient = ctx.createLinearGradient(buttonX, buttonY, buttonX, buttonY + buttonHeight);
+                    buttonGradient.addColorStop(0, '#ff6666');
+                    buttonGradient.addColorStop(0.5, '#cc3333');
+                    buttonGradient.addColorStop(1, '#990000');
+                    ctx.fillStyle = buttonGradient;
+                    ctx.beginPath();
+                    ctx.roundRect(buttonX, buttonY, buttonWidth, buttonHeight, 12);
+                    ctx.fill();
+
+                    // 按钮边框
+                    ctx.strokeStyle = '#ff8888';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+
+                    // 按钮高光
+                    if (Math.floor(stateTimer / 500) % 2 === 0) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                        ctx.beginPath();
+                        ctx.roundRect(buttonX + 5, buttonY + 5, buttonWidth - 10, buttonHeight / 2 - 5, 8);
+                        ctx.fill();
+                    }
+
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = 'bold 18px Arial';
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+                    ctx.shadowBlur = 4;
+                    ctx.fillText('再试一次', W / 2, buttonY + 33);
+                    ctx.shadowBlur = 0;
+                }
+
+                ctx.textAlign = 'left';
+            }
+
+            let previousState = GameState.START;
+
+            function update() {
+                deltaTime = 16;
+                stateTimer += deltaTime;
+
+                switch (gameState) {
+                    case GameState.START:
+                        if (keys[' '] || keys['Enter']) {
+                            playSound('click');
+                            previousState = gameState;
+                            gameState = GameState.BOOT;
+                            flashTimer = 500;
+                            flashState = 1;
+                            stateTimer = 0;
+                        }
+                        break;
+
+                    case GameState.BOOT:
+                        if (flashTimer > 0) {
+                            flashTimer -= deltaTime;
+                            if (flashTimer <= 300 && flashState === 1) {
+                                flashState = 2;
+                            } else if (flashTimer <= 100 && flashState === 2) {
+                                flashState = 0;
+                                if (previousState === GameState.START) {
+                                    gameState = GameState.STORY;
+                                    stateTimer = 0;
+                                    storyTimer = 0;
+                                    workerPos = { x: 100, y: 300 };
+                                    doorHighlight = false;
+                                } else if (previousState === GameState.STORY) {
+                                    // 从第一幕返回，随机进入事件a、事件b或事件c
+                                    const randomEvent = Math.random();
+                                    if (randomEvent < 0.333) {
+                                        gameState = GameState.PLAYING;
+                                    } else if (randomEvent < 0.666) {
+                                        gameState = GameState.PLAYING_SNAKE;
+                                        snake.segments = [];
+                                        snake2.segments = [];
+                                        snake3.segments = [];
+                                    } else {
+                                        gameState = GameState.PLAYING_CLICK;
+                                        clickEvent.spawnedCount = 0;
+                                        clickEvent.lastSpawnTime = 0;
+                                        clickEvent.missedClicks = 0;
+                                        clickEvent.successfulClicks = 0;
+                                        clickEvent.meteors = [];
+                                        clickEvent.activeMeteor = null;
+                                    }
+                                    stateTimer = 0;
+                                    player.lives = CONSTANTS.INITIAL_LIVES;
+                                    player.x = W / 2 - 16;
+                                    player.y = H / 2 - 16;
+                                    obstacles = [];
+                                    particles = [];
+                                    startEngine();
+                                } else if (previousState === GameState.PLAYING || previousState === GameState.PLAYING_SNAKE || previousState === GameState.PLAYING_CLICK) {
+                                    // 从事件a、事件b或事件c返回，进入第一幕
+                                    gameState = GameState.STORY;
+                                    stateTimer = 0;
+                                    storyTimer = 0;
+                                    workerPos = { x: 100, y: 300 };
+                                    doorHighlight = false;
+                                }
+                            }
+                        }
+                        break;
+
+                    case GameState.STORY:
+                        updateStory();
+                        break;
+
+                    case GameState.SELECT_PLANET:
+                        updateSelectPlanet();
+                        break;
+
+                    case GameState.PLAYING:
+                        updatePlaying();
+                        break;
+
+                    case GameState.PLAYING_SNAKE:
+                        updatePlayingSnake();
+                        break;
+
+                    case GameState.PLAYING_CLICK:
+                        updatePlayingClick();
+                        break;
+
+                    case GameState.SUCCESS:
+                        break;
+
+                    case GameState.FAIL:
+                        break;
+
+                    case GameState.PAINTING:
+                        break;
+                }
+            }
+
+            function render() {
+                ctx.clearRect(0, 0, W, H);
+
+                switch (gameState) {
+                    case GameState.START:
+                        // 创建3D写实深空背景
+                        const startGradient = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W * 0.8);
+                        startGradient.addColorStop(0, '#1a1a3e');
+                        startGradient.addColorStop(0.4, '#0f1a2e');
+                        startGradient.addColorStop(0.7, '#0a1525');
+                        startGradient.addColorStop(1, '#050a15');
+                        ctx.fillStyle = startGradient;
+                        ctx.fillRect(0, 0, W, H);
+
+                        // 绘制动态星云（3D效果）
+                        for (let i = 0; i < 8; i++) {
+                            const nebulaX = W / 2 + Math.sin(stateTimer / 5000 + i * 1.2) * W * 0.4;
+                            const nebulaY = H / 2 + Math.cos(stateTimer / 6000 + i * 1.5) * H * 0.3;
+                            const nebulaSize = 200 + i * 30;
+                            const nebulaGradient = ctx.createRadialGradient(nebulaX, nebulaY, 0, nebulaX, nebulaY, nebulaSize);
+                            const hue = (stateTimer / 30 + i * 40) % 360;
+                            nebulaGradient.addColorStop(0, `hsla(${hue}, 70%, 50%, 0.25)`);
+                            nebulaGradient.addColorStop(0.4, `hsla(${hue + 20}, 60%, 35%, 0.15)`);
+                            nebulaGradient.addColorStop(0.7, `hsla(${hue + 40}, 50%, 25%, 0.05)`);
+                            nebulaGradient.addColorStop(1, 'transparent');
+                            ctx.fillStyle = nebulaGradient;
+                            ctx.beginPath();
+                            ctx.arc(nebulaX, nebulaY, nebulaSize, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+
+                        // 绘制3D星光
+                        for (let i = 0; i < 80; i++) {
+                            const x = (Math.sin(i * 234.567 + stateTimer / 2000) * 0.5 + 0.5) * W;
+                            const y = (Math.cos(i * 891.234 + stateTimer / 2500) * 0.5 + 0.5) * H;
+                            const size = 1 + Math.random() * 3;
+                            const alpha = 0.4 + Math.random() * 0.6;
+                            const brightness = Math.floor(200 + Math.random() * 55);
+                            ctx.fillStyle = `rgba(${brightness}, ${brightness}, ${brightness}, ${alpha})`;
+                            ctx.beginPath();
+                            ctx.arc(x, y, size, 0, Math.PI * 2);
+                            ctx.fill();
+                            // 添加星芒效果
+                            if (size > 2) {
+                                ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.3})`;
+                                ctx.lineWidth = 0.5;
+                                ctx.beginPath();
+                                ctx.moveTo(x - size * 2, y);
+                                ctx.lineTo(x + size * 2, y);
+                                ctx.moveTo(x, y - size * 2);
+                                ctx.lineTo(x, y + size * 2);
+                                ctx.stroke();
+                            }
+                        }
+
+                        // 绘制3D文字底板
+                        const boardWidth = 420;
+                        const boardHeight = 220;
+                        const boardX = W / 2 - boardWidth / 2;
+                        const boardY = H / 2 - 110;
+
+                        // 底板阴影（3D效果）
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                        ctx.beginPath();
+                        ctx.roundRect(boardX + 8, boardY + 8, boardWidth, boardHeight, 20);
+                        ctx.fill();
+
+                        // 底板主体
+                        const boardGradient = ctx.createLinearGradient(boardX, boardY, boardX, boardY + boardHeight);
+                        boardGradient.addColorStop(0, 'rgba(20, 40, 80, 0.9)');
+                        boardGradient.addColorStop(0.5, 'rgba(15, 30, 60, 0.85)');
+                        boardGradient.addColorStop(1, 'rgba(10, 20, 40, 0.9)');
+                        ctx.fillStyle = boardGradient;
+                        ctx.beginPath();
+                        ctx.roundRect(boardX, boardY, boardWidth, boardHeight, 20);
+                        ctx.fill();
+
+                        // 底板边框
+                        ctx.strokeStyle = 'rgba(100, 150, 255, 0.6)';
+                        ctx.lineWidth = 2;
+                        ctx.stroke();
+
+                        // 内边框高光
+                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.roundRect(boardX + 3, boardY + 3, boardWidth - 6, boardHeight - 6, 18);
+                        ctx.stroke();
+
+                        // 主标题（3D效果）
+                        ctx.shadowColor = 'rgba(100, 150, 255, 0.8)';
+                        ctx.shadowBlur = 20;
+                        ctx.fillStyle = '#ffffff';
+                        ctx.font = 'bold 48px Arial';
+                        ctx.textAlign = 'center';
+                        ctx.fillText('跃迁奇遇', W / 2, H / 2 - 45);
+                        ctx.shadowBlur = 0;
+
+                        // 副标题
+                        ctx.fillStyle = 'rgba(180, 200, 230, 0.9)';
+                        ctx.font = '22px Arial';
+                        ctx.fillText('打工人的星际互动空间', W / 2, H / 2);
+
+                        // 绘制3D开始游戏按钮
+                        const buttonWidth = 180;
+                        const buttonHeight = 55;
+                        const buttonX = W / 2 - buttonWidth / 2;
+                        const buttonY = H / 2 + 45;
+
+                        // 按钮阴影
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                        ctx.beginPath();
+                        ctx.roundRect(buttonX + 3, buttonY + 3, buttonWidth, buttonHeight, 12);
+                        ctx.fill();
+
+                        // 按钮主体渐变
+                        const buttonGradient = ctx.createLinearGradient(buttonX, buttonY, buttonX, buttonY + buttonHeight);
+                        buttonGradient.addColorStop(0, '#4a90d9');
+                        buttonGradient.addColorStop(0.5, '#2d6bb3');
+                        buttonGradient.addColorStop(1, '#1e4a7a');
+                        ctx.fillStyle = buttonGradient;
+                        ctx.beginPath();
+                        ctx.roundRect(buttonX, buttonY, buttonWidth, buttonHeight, 12);
+                        ctx.fill();
+
+                        // 按钮边框
+                        ctx.strokeStyle = 'rgba(100, 160, 230, 0.8)';
+                        ctx.lineWidth = 2;
+                        ctx.stroke();
+
+                        // 按钮高光
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+                        ctx.beginPath();
+                        ctx.roundRect(buttonX + 5, buttonY + 5, buttonWidth - 10, buttonHeight / 2 - 5, 8);
+                        ctx.fill();
+
+                        // 按钮文字
+                        ctx.fillStyle = '#ffffff';
+                        ctx.font = 'bold 20px Arial';
+                        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+                        ctx.shadowBlur = 4;
+                        ctx.fillText('开始游戏', W / 2, buttonY + 35);
+                        ctx.shadowBlur = 0;
+
+                        // 提示文字
+                        ctx.fillStyle = 'rgba(150, 180, 220, 0.7)';
+                        ctx.font = '14px Arial';
+                        ctx.fillText('按 空格键/回车键 或 点击按钮 开始', W / 2, H / 2 + 130);
+
+                        ctx.textAlign = 'left';
+                        break;
+
+                    case GameState.BOOT:
+                        ctx.fillStyle = flashState === 1 ? '#ffffff' : flashState === 2 ? '#000000' : '#000000';
+                        ctx.fillRect(0, 0, W, H);
+                        if (flashState === 1) {
+                            playSound('whoosh');
+                        }
+                        break;
+
+                    case GameState.STORY:
+                        renderStory();
+                        break;
+
+                    case GameState.SELECT_PLANET:
+                        renderSelectPlanet();
+                        break;
+
+                    case GameState.PLAYING:
+                        renderPlaying();
+                        break;
+
+                    case GameState.PLAYING_SNAKE:
+                        renderPlayingSnake();
+                        break;
+
+                    case GameState.PLAYING_CLICK:
+                        renderPlayingClick();
+                        break;
+
+                    case GameState.SUCCESS:
+                        renderSuccess();
+                        break;
+
+                    case GameState.FAIL:
+                        renderFail();
+                        break;
+
+                    case GameState.PAINTING:
+                        renderPainting();
+                        break;
+                }
+            }
+
+            function gameLoop(timestamp) {
+                if (!lastTime) lastTime = timestamp;
+                deltaTime = timestamp - lastTime;
+                lastTime = timestamp;
+
+                update();
+                render();
+
+                requestAnimationFrame(gameLoop);
+            }
+
+            function init() {
+                initStars();
+                resetGame();
+
+                window.addEventListener('keydown', handleKeyDown);
+                window.addEventListener('keyup', handleKeyUp);
+
+                setupMobileControls();
+
+                canvas.addEventListener('click', (e) => {
+                    initAudio();
+                    if (gameState === GameState.START) {
+                        playSound('click');
+                        previousState = gameState;
+                        gameState = GameState.BOOT;
+                        flashTimer = 500;
+                        flashState = 1;
+                        stateTimer = 0;
+                    } else if (gameState === GameState.STORY && doorHighlight && player.hasKey) {
+                        playSound('door');
+                        previousState = gameState;
+                        gameState = GameState.BOOT;
+                        flashTimer = 500;
+                        flashState = 1;
+                    } else if (gameState === GameState.PLAYING_CLICK && clickEvent.activeMeteor && !clickEvent.activeMeteor.clicked) {
+                        // 处理点击陨石
+                        const rect = canvas.getBoundingClientRect();
+                        const scaleX = W / rect.width;
+                        const scaleY = H / rect.height;
+                        const clickX = (e.clientX - rect.left) * scaleX;
+                        const clickY = (e.clientY - rect.top) * scaleY;
+                        const meteor = clickEvent.activeMeteor;
+                        const meteorCenterX = meteor.x + meteor.size / 2;
+                        const meteorCenterY = meteor.y + meteor.size / 2;
+                        const distance = Math.sqrt(Math.pow(clickX - meteorCenterX, 2) + Math.pow(clickY - meteorCenterY, 2));
+
+                        if (distance <= meteor.size / 2 + 10) {
+                            // 点击成功
+                            clickEvent.activeMeteor.clicked = true;
+                            clickEvent.successfulClicks++;
+                            playSound('collect');
+                            clickEvent.activeMeteor = null;
+                        }
+                    } else if ((gameState === GameState.SUCCESS || gameState === GameState.FAIL) && stateTimer > (gameState === GameState.SUCCESS ? 4000 : 3000)) {
+                        playSound('click');
+                        resetGame();
+                        gameState = GameState.START;
+                        stateTimer = 0;
+                    } else if (gameState === GameState.PAINTING) {
+                        // 处理油画上色点击
+                        const rect = canvas.getBoundingClientRect();
+                        const scaleX = W / rect.width;
+                        const scaleY = H / rect.height;
+                        const clickX = (e.clientX - rect.left) * scaleX;
+                        const clickY = (e.clientY - rect.top) * scaleY;
+                        handlePaintingClick(clickX, clickY);
+                    }
+                });
+
+                requestAnimationFrame(gameLoop);
+            }
+
+            init();
+        })();
+    </script>
+</body>
+</html>
